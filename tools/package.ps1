@@ -72,6 +72,7 @@ try {
     Remove-Item -LiteralPath $stage -Recurse -Force
 
     $sums = foreach ($file in $setup, $zip) { '{0}  {1}' -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower(), (Split-Path $file -Leaf) }
-    [IO.File]::WriteAllLines((Join-Path $To 'SHA256SUMS.txt'), [string[]] $sums)
+    # With the line ends that `sha256sum -c` wants.
+    [IO.File]::WriteAllText((Join-Path $To 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
     Get-Item -LiteralPath $setup, $zip | Select-Object Name, Length
 } finally { Pop-Location }
