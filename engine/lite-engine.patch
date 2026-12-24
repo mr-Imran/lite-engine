@@ -1,0 +1,750 @@
+diff --git a/crates/we-core/src/config.rs b/crates/we-core/src/config.rs
+index 22d8c36..b3a0bcb 100644
+--- a/crates/we-core/src/config.rs
++++ b/crates/we-core/src/config.rs
+@@ -51,6 +51,33 @@ pub struct OutputBinding {
+     pub source: Option<String>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub playlist: Option<String>,
++    /// Holds this output without stopping its renderer. Windows backend only.
++    #[serde(default, skip_serializing_if = "is_false")]
++    pub paused: bool,
++    /// Per-output playback settings that win over `[renderer]`. Windows backend only.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub overrides: Option<OutputOverrides>,
++}
++
++/// Percentages are integers so bindings stay `Eq`.
++#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
++pub struct OutputOverrides {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub fps: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub speed_percent: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub volume_percent: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub muted: Option<bool>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub fill_mode: Option<WallpaperFillMode>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub options_json: Option<String>,
++}
++
++fn is_false(value: &bool) -> bool {
++    !*value
+ }
+ 
+ impl OutputBinding {
+@@ -58,12 +85,12 @@ impl OutputBinding {
+         Self {
+             wallpaper_id: Some(wallpaper_id.into()),
+             source: Some(source.into()),
+-            playlist: None,
++            ..Self::default()
+         }
+     }
+ 
+     pub fn playlist(name: impl Into<String>) -> Self {
+-        Self { wallpaper_id: None, source: None, playlist: Some(name.into()) }
++        Self { playlist: Some(name.into()), ..Self::default() }
+     }
+ 
+     pub fn is_ambiguous(&self) -> bool {
+diff --git a/crates/we-core/src/steam.rs b/crates/we-core/src/steam.rs
+index 4589607..7f49cce 100644
+--- a/crates/we-core/src/steam.rs
++++ b/crates/we-core/src/steam.rs
+@@ -27,6 +27,10 @@ pub const STEAM_API_ENV_VAR: &str = "WE_STEAM_API_PATH";
+ pub const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
+ 
+ pub fn managed_data_dir() -> Option<PathBuf> {
++    // An embedding application keeps its downloads and shared assets in its own folder.
++    if let Some(dir) = env::var_os("WE_LAYERD_DATA_DIR").filter(|dir| !dir.is_empty()) {
++        return Some(PathBuf::from(dir));
++    }
+     #[cfg(target_os = "windows")]
+     {
+         if let Some(local_app_data) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+diff --git a/crates/we-workshop/src/cache.rs b/crates/we-workshop/src/cache.rs
+index c52f2cc..089c17d 100644
+--- a/crates/we-workshop/src/cache.rs
++++ b/crates/we-workshop/src/cache.rs
+@@ -21,6 +21,10 @@ pub struct WorkshopCache {
+ 
+ impl WorkshopCache {
+     pub fn default_path() -> Option<PathBuf> {
++        // An embedding application keeps everything in its own folder.
++        if let Some(dir) = env::var_os("WE_LAYERD_DATA_DIR").filter(|dir| !dir.is_empty()) {
++            return Some(PathBuf::from(dir).join("workshop_cache.json"));
++        }
+         #[cfg(target_os = "windows")]
+         {
+             for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+diff --git a/src/app.rs b/src/app.rs
+index 9ddf48c..6b745e4 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -798,8 +798,14 @@ fn schedule_config_reconfigure_guarded(
+ ) -> Result<bool> {
+     let serialized = next_cfg.to_toml_pretty()?;
+     let expected_serialized = expected_config.map(Config::to_toml_pretty).transpose()?;
++    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
++    let mut command = ControlCommand::Reconfigure;
+     {
+         let mut guard = desired_cfg.lock().map_err(|_| anyhow!("desired config lock poisoned"))?;
++        #[cfg(target_os = "windows")]
++        if windows_can_apply_in_place(&guard, &next_cfg) {
++            command = ControlCommand::LiveUpdate;
++        }
+         // Checking only outputs misses concurrent updates to playlists, profiles and renderer
+         // settings, because the scene plan is a clone of the entire previous Config.
+         if let Some(expected) = &expected_serialized {
+@@ -819,12 +825,37 @@ fn schedule_config_reconfigure_guarded(
+             state.begin_switch(&next_cfg);
+         }
+     }
+-    control_tx
+-        .send(ControlCommand::Reconfigure)
+-        .context("failed to schedule runtime reconfiguration")?;
++    control_tx.send(command).context("failed to schedule runtime reconfiguration")?;
+     Ok(true)
+ }
+ 
++/// The Windows backend can switch sources, playback settings and user properties without
++/// rebuilding its windows, which keeps the desktop from flashing. Anything else restarts it.
++#[cfg(target_os = "windows")]
++fn windows_can_apply_in_place(current: &Config, next: &Config) -> bool {
++    if current.playlists.active.is_some()
++        || next.playlists.active.is_some()
++        || current.outputs.values().chain(next.outputs.values()).any(|o| o.playlist.is_some())
++    {
++        return false;
++    }
++    let mut base = current.clone();
++    base.outputs = next.outputs.clone();
++    base.general.interactive = next.general.interactive;
++    base.renderer.source = next.renderer.source.clone();
++    base.renderer.fps = next.renderer.fps;
++    base.renderer.max_fps = next.renderer.max_fps;
++    base.renderer.speed = next.renderer.speed;
++    base.renderer.volume = next.renderer.volume;
++    base.renderer.muted = next.renderer.muted;
++    base.renderer.options_json = next.renderer.options_json.clone();
++    base.renderer.fill_mode = next.renderer.fill_mode;
++    match (base.to_toml_pretty(), next.to_toml_pretty()) {
++        (Ok(left), Ok(right)) => left == right,
++        _ => false,
++    }
++}
++
+ #[derive(Debug, Clone)]
+ struct RuntimeState {
+     backend: BackendKind,
+diff --git a/src/backend/web_bridge.js b/src/backend/web_bridge.js
+index f2fe900..dadf351 100644
+--- a/src/backend/web_bridge.js
++++ b/src/backend/web_bridge.js
+@@ -86,6 +86,34 @@
+       } catch (e) {}
+     }
+   };
++  // Frame-rate cap: pages draw from requestAnimationFrame, which otherwise follows the monitor
++  // (144 times a second on a 144 Hz one). Skipped frames change nothing, so they cost no GPU time.
++  var nativeFrame = window.requestAnimationFrame.bind(window);
++  var frameGap = 0, lastFrame = 0, frameId = 0, frameArmed = false;
++  var frames = new Map(), due = new Map();
++  function armFrames() {
++    if (!frameArmed) { frameArmed = true; nativeFrame(runFrames); }
++  }
++  function runFrames(now) {
++    frameArmed = false;
++    // Half a 240 Hz refresh of slack, so a cap equal to the refresh rate never drops frames.
++    if (frameGap && now - lastFrame < frameGap - 2) { armFrames(); return; }
++    lastFrame = frameGap && now - lastFrame < 2 * frameGap ? lastFrame + frameGap : now;
++    due = frames;
++    frames = new Map();
++    due.forEach(function(callback, id) {
++      if (due.has(id)) {
++        try { callback(now); } catch (e) { setTimeout(function() { throw e; }, 0); }
++      }
++    });
++  }
++  window.requestAnimationFrame = function(callback) {
++    frames.set(++frameId, callback);
++    armFrames();
++    return frameId;
++  };
++  window.cancelAnimationFrame = function(id) { frames.delete(id); due.delete(id); };
++  window.__weweb_setFps = function(fps) { frameGap = fps > 0 ? 1000 / fps : 0; };
+   window.__weweb_setAudio = function(muted, volume) {
+     var media = document.querySelectorAll('video, audio');
+     for (var i = 0; i < media.length; i++) {
+diff --git a/src/backend/windows/backend.rs b/src/backend/windows/backend.rs
+index 1dc209f..c48b047 100644
+--- a/src/backend/windows/backend.rs
++++ b/src/backend/windows/backend.rs
+@@ -110,20 +110,22 @@ impl WallpaperBackend for WindowsBackend {
+ 
+         let mut outputs: Vec<WindowsOutputSession> = Vec::new();
+         for (idx, mon) in monitors.into_iter().enumerate() {
+-            let host = WallpaperHostWindow::create(&mon, target)?;
+-            let initial_fps = effective_fps(ctx.cfg);
++            let output_cfg = ctx.cfg.for_output(&mon.name);
++            let initial_fps = effective_fps(&output_cfg);
+             let mut output_session = WindowsOutputSession {
+                 info: mon,
+-                host,
++                host: None,
+                 source: String::new(),
+                 wallpaper_type: WallpaperType::Scene,
+                 player: None,
+                 playlist: None,
+                 paused: false,
+-                configured_muted: ctx.cfg.renderer.muted || idx > 0,
+-                configured_volume: ctx.cfg.renderer.volume,
+-                applied_muted: ctx.cfg.renderer.muted || idx > 0,
++                configured_muted: output_cfg.renderer.muted || idx > 0,
++                configured_volume: output_cfg.renderer.volume,
++                applied_muted: output_cfg.renderer.muted || idx > 0,
+                 applied_fps: initial_fps,
++                pending_web_options: None,
++                start_error: None,
+                 media_generation: 0,
+                 audio_generation: 0,
+                 presented_frames: 0,
+@@ -132,7 +134,7 @@ impl WallpaperBackend for WindowsBackend {
+                 last_mouse_y: -1.0,
+             };
+             init_output_playlist(&mut output_session, ctx.cfg, &ctx.output_playlist_state);
+-            let mut start_cfg = ctx.cfg.clone();
++            let mut start_cfg = output_cfg;
+             if let Some(selection) = output_session
+                 .playlist
+                 .as_ref()
+@@ -154,6 +156,7 @@ impl WallpaperBackend for WindowsBackend {
+                     &start_cfg,
+                 ) {
+                     warn!(output = %output_session.info.name, error = %err, "failed to start scene session");
++                    fail_output(&mut output_session, &err);
+                 }
+             }
+             outputs.push(output_session);
+@@ -183,9 +186,13 @@ impl WallpaperBackend for WindowsBackend {
+                 info!("Windows Explorer shell restarted; reattaching wallpaper host windows");
+                 if let Ok(new_target) = discover_desktop_attachment_target() {
+                     let needs_dcomp_rebuild = new_target.is_raised_desktop_24h2
+-                        && outputs.iter().any(|out| out.host.has_scene_bridge());
++                        && outputs.iter().any(|out| {
++                            out.host.as_ref().is_some_and(WallpaperHostWindow::has_scene_bridge)
++                        });
+                     for out in &mut outputs {
+-                        out.host.reattach(&out.info, new_target);
++                        if let Some(host) = out.host.as_mut() {
++                            host.reattach(&out.info, new_target);
++                        }
+                     }
+                     if needs_dcomp_rebuild {
+                         info!("reconfiguring Windows 11 24H2 DirectComposition scene bridges after Explorer restart");
+@@ -212,6 +219,7 @@ impl WallpaperBackend for WindowsBackend {
+             }
+             // Drain control commands
+             let mut should_exit: Option<RuntimeLoopExit> = None;
++            let mut live_updated = false;
+             while let Ok(cmd) = ctx.control_rx.try_recv() {
+                 match cmd {
+                     ControlCommand::Stop => {
+@@ -242,7 +250,11 @@ impl WallpaperBackend for WindowsBackend {
+                         let now = Instant::now();
+                         for out in &mut outputs {
+                             let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+-                            set_output_paused(out, snap.policy.pause);
++                            set_output_paused(
++                                out,
++                                snap.policy.pause
++                                    || cached_desired_cfg.output_paused(&out.info.name),
++                            );
+                             if let Some(pl) = out.playlist.as_mut() {
+                                 pl.resume(now);
+                             }
+@@ -266,6 +278,8 @@ impl WallpaperBackend for WindowsBackend {
+                         if let Ok(desired) = ctx.desired_cfg.lock().map(|g| g.clone()) {
+                             apply_live_update(&mut outputs, &library_path, &desired, manual_paused);
+                             cached_desired_cfg = desired;
++                            last_topology_check = Instant::now();
++                            live_updated = true;
+                         }
+                     }
+                 }
+@@ -274,6 +288,9 @@ impl WallpaperBackend for WindowsBackend {
+                 exit_reason = reason;
+                 break;
+             }
++            if live_updated {
++                publish_status(&mut ctx, &outputs, manual_paused);
++            }
+ 
+             // Drain per-output playlist requests
+             if let Some(rx) = ctx.output_playlist_rx {
+@@ -311,11 +328,16 @@ impl WallpaperBackend for WindowsBackend {
+             }
+ 
+             // Apply host integration policies (window rules, session lock/idle, battery adaptive FPS/pause/mute)
+-            let base_fps = effective_fps(&cached_desired_cfg);
++            let mut poll_fps = 15;
+             let mut status_dirty = false;
+             for out in &mut outputs {
++                let output_cfg = cached_desired_cfg.for_output(&out.info.name);
++                let base_fps = effective_fps(&output_cfg);
++                poll_fps = poll_fps.max(base_fps);
+                 let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+-                let effective_paused = manual_paused || snap.policy.pause;
++                let effective_paused = manual_paused
++                    || snap.policy.pause
++                    || cached_desired_cfg.output_paused(&out.info.name);
+                 if out.paused != effective_paused {
+                     set_output_paused(out, effective_paused);
+                     status_dirty = true;
+@@ -327,16 +349,23 @@ impl WallpaperBackend for WindowsBackend {
+                     .fps_limit
+                     .map(|cap| base_fps.min(cap.max(1) as i32))
+                     .unwrap_or(base_fps);
+-                if out.applied_fps != target_fps {
++                // A suspended page cannot run the change, so it waits until the wallpaper resumes.
++                let suspended =
++                    out.paused && matches!(out.player, Some(WindowsOutputPlayer::Web(_)));
++                if out.applied_fps != target_fps && !suspended {
+                     out.applied_fps = target_fps;
+-                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
+-                        let _ = session.apply_runtime_settings(RuntimeSettings {
+-                            fps: Some(target_fps),
+-                            speed: None,
+-                            volume: None,
+-                            muted: None,
+-                            fill_mode: None,
+-                        });
++                    match out.player.as_mut() {
++                        Some(WindowsOutputPlayer::Scene(session)) => {
++                            let _ = session.apply_runtime_settings(RuntimeSettings {
++                                fps: Some(target_fps),
++                                speed: None,
++                                volume: None,
++                                muted: None,
++                                fill_mode: None,
++                            });
++                        }
++                        Some(WindowsOutputPlayer::Web(web)) => web.set_fps(target_fps),
++                        _ => {}
+                     }
+                 }
+ 
+@@ -386,7 +415,9 @@ impl WallpaperBackend for WindowsBackend {
+             // Tick active renderer sessions. On Windows, the C++ scene renderer drives its own
+             // render thread via FrameTimer, so session.tick() only needs a low-rate heartbeat for
+             // diagnostics/state synchronization rather than spinning at 60Hz.
+-            let any_unpresented = outputs.iter().any(|o| !o.paused && o.presented_frames == 0);
++            let any_unpresented = outputs
++                .iter()
++                .any(|o| o.player.is_some() && !o.paused && o.presented_frames == 0);
+             let run_session_tick =
+                 any_unpresented || last_session_tick.elapsed() >= Duration::from_millis(250);
+             if !manual_paused && run_session_tick {
+@@ -452,12 +483,13 @@ impl WallpaperBackend for WindowsBackend {
+             // MsgWaitForMultipleObjects wakes immediately on WM_DISPLAYCHANGE / TaskbarCreated
+             // while avoiding 60Hz idle wakeups when paused, playing video/web, or when the mouse
+             // is stationary.
+-            let all_paused = manual_paused || outputs.iter().all(|o| o.paused);
++            let all_paused =
++                manual_paused || outputs.iter().all(|o| o.paused || o.player.is_none());
+             let target_interval = if all_paused {
+                 Duration::from_millis(250)
+             } else if has_interactive_player && cached_desired_cfg.general.interactive {
+                 if last_cursor_move.elapsed() < Duration::from_secs(1) {
+-                    let poll_hz = base_fps.clamp(15, 60) as u64;
++                    let poll_hz = poll_fps.clamp(15, 60) as u64;
+                     Duration::from_micros(1_000_000 / poll_hz)
+                 } else {
+                     Duration::from_millis(100)
+@@ -505,7 +537,9 @@ struct WindowsOutputSession {
+     // the host HWNDs are always torn down before `WallpaperHostWindow::drop`
+     // calls `DestroyWindow`.
+     player: Option<WindowsOutputPlayer>,
+-    host: WallpaperHostWindow,
++    // Only monitors that show an engine wallpaper own a host window. An idle one would cover
++    // whatever else is drawing that monitor's desktop.
++    host: Option<WallpaperHostWindow>,
+     source: String,
+     wallpaper_type: WallpaperType,
+     playlist: Option<PlaylistRuntime>,
+@@ -514,6 +548,10 @@ struct WindowsOutputSession {
+     configured_volume: f32,
+     applied_muted: bool,
+     applied_fps: i32,
++    /// Web properties changed while the view was suspended.
++    pending_web_options: Option<String>,
++    /// Why this output has no player, reported in `status`.
++    start_error: Option<String>,
+     media_generation: u64,
+     audio_generation: u64,
+     presented_frames: u64,
+@@ -530,6 +568,16 @@ impl Drop for WindowsOutputSession {
+     }
+ }
+ 
++/// Gives a failed output back to whatever draws underneath instead of leaving a black window.
++fn fail_output(out: &mut WindowsOutputSession, error: &anyhow::Error) {
++    if let Some(player) = out.player.take() {
++        stop_player(player);
++    }
++    out.host = None;
++    out.presented_frames = 0;
++    out.start_error = Some(format!("{error:#}"));
++}
++
+ fn pump_win32_messages() {
+     let mut msg: MSG = unsafe { std::mem::zeroed() };
+     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+@@ -644,12 +692,22 @@ fn start_scene_session(
+     if let Some(old) = out.player.take() {
+         stop_player(old);
+     }
++    out.start_error = None;
++    out.applied_fps = effective_fps(cfg);
++
++    if out.host.is_none() {
++        out.host =
++            Some(WallpaperHostWindow::create(&out.info, discover_desktop_attachment_target()?)?);
++    }
++    let Some(host) = out.host.as_mut() else {
++        return Err(anyhow::anyhow!("no wallpaper host window for output {}", out.info.name));
++    };
+ 
+     let source_path = expand_tilde(raw_source);
+     if let Some(video_path) = resolve_video_source_path(&source_path) {
+-        out.host.release_scene_bridge();
++        host.release_scene_bridge();
+         let video = WindowsVideoPlayer::new(
+-            out.host.hwnd_ptr() as isize,
++            host.hwnd_ptr() as isize,
+             &video_path,
+             cfg.renderer.volume,
+             out.configured_muted,
+@@ -670,13 +728,13 @@ fn start_scene_session(
+     }
+ 
+     if let Some((html_path, dir_path, project_json)) = resolve_web_source_path(&source_path) {
+-        out.host.release_scene_bridge();
++        host.release_scene_bridge();
+         let initial_props = build_web_user_properties_json(
+             project_json.as_deref(),
+             cfg.renderer.options_json.as_deref(),
+         );
+         let web = WindowsWebPlayer::new(
+-            out.host.hwnd_ptr() as isize,
++            host.hwnd_ptr() as isize,
+             out.info.width,
+             out.info.height,
+             &html_path,
+@@ -684,6 +742,7 @@ fn start_scene_session(
+             initial_props.as_deref(),
+             out.configured_muted,
+             cfg.renderer.volume,
++            effective_fps(cfg),
+         )?;
+         out.source = raw_source.to_string();
+         out.wallpaper_type = WallpaperType::Web;
+@@ -709,9 +768,9 @@ fn start_scene_session(
+     let _ = fs::create_dir_all(&cache_dir);
+ 
+     let mut session = RendererSession::create(library_path, Some(&cache_dir))?;
+-    let scene_hwnd = out.host.acquire_scene_hwnd_ptr();
++    let scene_hwnd = host.acquire_scene_hwnd_ptr();
+     unsafe {
+-        session.set_win32_window(scene_hwnd, out.host.hinstance_ptr())?;
++        session.set_win32_window(scene_hwnd, host.hinstance_ptr())?;
+     }
+ 
+     let source_uri = path_to_uri(&source_path);
+@@ -831,7 +890,15 @@ fn set_output_paused(out: &mut WindowsOutputSession, paused: bool) {
+             }
+         }
+         Some(WindowsOutputPlayer::Video(video)) => video.set_paused(paused),
+-        Some(WindowsOutputPlayer::Web(web)) => web.set_paused(paused),
++        Some(WindowsOutputPlayer::Web(web)) => {
++            web.set_paused(paused);
++            if !paused {
++                let pending = out.pending_web_options.take();
++                if let Some(props) = build_web_user_properties_json(None, pending.as_deref()) {
++                    web.apply_user_properties(&props);
++                }
++            }
++        }
+         None => {}
+     }
+ }
+@@ -858,7 +925,7 @@ fn apply_live_update(
+     manual_paused: bool,
+ ) {
+     for (idx, out) in outputs.iter_mut().enumerate() {
+-        let mut out_cfg = cfg.clone();
++        let mut out_cfg = cfg.for_output(&out.info.name);
+         if let Some(selection) = out.playlist.as_ref().and_then(PlaylistRuntime::current_selection) {
+             if let Err(err) = playlist::apply_selection_to_config(&mut out_cfg, &selection) {
+                 warn!(output = %out.info.name, error = %err, "failed to apply playlist config during live update");
+@@ -867,11 +934,25 @@ fn apply_live_update(
+         out.configured_muted = out_cfg.renderer.muted || idx > 0;
+         out.configured_volume = out_cfg.renderer.volume;
+         let target_source = resolve_output_source(out, &out_cfg);
++        if target_source.is_empty() {
++            // The monitor was handed back: drop the player and its window so whatever draws
++            // underneath becomes visible again.
++            if let Some(player) = out.player.take() {
++                stop_player(player);
++            }
++            out.host = None;
++            out.start_error = None;
++            out.source.clear();
++            out.presented_frames = 0;
++            continue;
++        }
+         if !target_source.is_empty() && target_source != out.source {
+             if let Err(err) = start_scene_session(out, library_path, &target_source, &out_cfg) {
+                 warn!(output = %out.info.name, error = %err, "live source switch failed");
++                fail_output(out, &err);
++                out.source = target_source;
+             }
+-            if manual_paused {
++            if manual_paused || cfg.output_paused(&out.info.name) {
+                 set_output_paused(out, true);
+             }
+             continue;
+@@ -903,7 +984,10 @@ fn apply_live_update(
+             }
+             Some(WindowsOutputPlayer::Web(web)) => {
+                 web.set_audio(out.applied_muted, out_cfg.renderer.volume);
+-                if let Some(props) =
++                if out.paused {
++                    // A suspended WebView2 cannot run scripts; the change lands on resume.
++                    out.pending_web_options = out_cfg.renderer.options_json.clone();
++                } else if let Some(props) =
+                     build_web_user_properties_json(None, out_cfg.renderer.options_json.as_deref())
+                 {
+                     web.apply_user_properties(&props);
+@@ -1032,6 +1116,7 @@ fn publish_status(
+             presentation,
+             frame_stats: FrameStats {
+                 presented: out.presented_frames,
++                last_error: out.start_error.clone(),
+                 ..FrameStats::default()
+             },
+         });
+diff --git a/src/backend/windows/host.rs b/src/backend/windows/host.rs
+index 50d5f2c..4b3ea6f 100644
+--- a/src/backend/windows/host.rs
++++ b/src/backend/windows/host.rs
+@@ -66,6 +66,20 @@ pub(crate) struct DesktopAttachmentTarget {
+ 
+ pub(crate) fn discover_desktop_attachment_target() -> Result<DesktopAttachmentTarget> {
+     ensure_dpi_awareness();
++    // An embedding application can try things out on a window of its own instead of the desktop.
++    if let Some(class) = std::env::var_os("WE_LAYERD_DESKTOP_CLASS").filter(|name| !name.is_empty()) {
++        let class = to_wide(&class.to_string_lossy());
++        let parent = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
++        if parent.is_null() {
++            return Err(anyhow!("the window to use as the desktop is not there"));
++        }
++        return Ok(DesktopAttachmentTarget {
++            parent,
++            insert_after: std::ptr::null_mut(),
++            workerw: std::ptr::null_mut(),
++            is_raised_desktop_24h2: false,
++        });
++    }
+     let progman_cls = to_wide("Progman");
+     let progman = unsafe { FindWindowW(progman_cls.as_ptr(), std::ptr::null()) };
+     if progman.is_null() {
+diff --git a/src/backend/windows/web.rs b/src/backend/windows/web.rs
+index 27e9680..dc660ce 100644
+--- a/src/backend/windows/web.rs
++++ b/src/backend/windows/web.rs
+@@ -1,7 +1,7 @@
+ use std::{
+     cell::RefCell,
+     fs,
+-    path::{Path, PathBuf},
++    path::Path,
+     rc::Rc,
+     time::{Duration, Instant},
+ };
+@@ -44,15 +44,14 @@ impl WindowsWebPlayer {
+         initial_props_json: Option<&str>,
+         muted: bool,
+         volume: f32,
++        fps: i32,
+     ) -> Result<Self> {
+         unsafe {
+             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+         }
+ 
+-        let user_data_dir = std::env::var_os("LOCALAPPDATA")
+-            .map(PathBuf::from)
+-            .unwrap_or_else(std::env::temp_dir)
+-            .join("we-layerd")
++        let user_data_dir = we_core::steam::managed_data_dir()
++            .unwrap_or_else(|| std::env::temp_dir().join("we-layerd"))
+             .join("webview2");
+         let _ = fs::create_dir_all(&user_data_dir);
+         let user_data_wide = HSTRING::from(user_data_dir.as_os_str());
+@@ -147,7 +146,7 @@ impl WindowsWebPlayer {
+             }
+ 
+             let init_audio = format!(
+-                "window.__weweb_setAudio({}, {});",
++                "window.__weweb_setFps({fps});window.__weweb_setAudio({}, {});",
+                 if muted { "true" } else { "false" },
+                 volume.clamp(0.0, 1.0)
+             );
+@@ -234,6 +233,10 @@ impl WindowsWebPlayer {
+         self.exec_js(&js);
+     }
+ 
++    pub(crate) fn set_fps(&self, fps: i32) {
++        self.exec_js(&format!("window.__weweb_setFps({fps});"));
++    }
++
+     pub(crate) fn apply_user_properties(&self, props_json: &str) {
+         let safe = crate::runtime::renderer_session::escape_js_line_separators(props_json);
+         let js = format!("window.__weweb_applyUserProperties({safe});");
+diff --git a/src/config.rs b/src/config.rs
+index 737ab8d..917ce29 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -254,6 +254,40 @@ impl RendererConfig {
+     }
+ }
+ 
++impl Config {
++    /// The effective config for one output: `[renderer]` with that output's overrides applied.
++    pub fn for_output(&self, name: &str) -> Config {
++        let mut config = self.clone();
++        let Some(overrides) = self.outputs.get(name).and_then(|o| o.overrides.as_ref()) else {
++            return config;
++        };
++        let renderer = &mut config.renderer;
++        if let Some(fps) = overrides.fps {
++            renderer.fps = fps.clamp(1, 240);
++        }
++        if let Some(speed) = overrides.speed_percent {
++            renderer.speed = speed.clamp(10, 400) as f32 / 100.0;
++        }
++        if let Some(volume) = overrides.volume_percent {
++            renderer.volume = volume.min(100) as f32 / 100.0;
++        }
++        if let Some(muted) = overrides.muted {
++            renderer.muted = muted;
++        }
++        if let Some(fill_mode) = overrides.fill_mode {
++            renderer.fill_mode = fill_mode;
++        }
++        if let Some(options) = &overrides.options_json {
++            renderer.options_json = Some(options.clone());
++        }
++        config
++    }
++
++    pub fn output_paused(&self, name: &str) -> bool {
++        self.outputs.get(name).is_some_and(|output| output.paused)
++    }
++}
++
+ impl Config {
+     pub fn load(path: Option<&Path>) -> Result<Self> {
+         match path {
+@@ -400,3 +434,38 @@ mod tests {
+         let _ = fs::remove_file(path);
+     }
+ }
++
++#[cfg(test)]
++mod output_override_tests {
++    use super::Config;
++
++    #[test]
++    fn overrides_apply_to_their_own_output_only() {
++        let config: Config = toml::from_str(
++            r#"
++            [renderer]
++            source = ""
++            fps = 60
++            [outputs."DISPLAY1"]
++            source = "C:/w/1"
++            paused = true
++            [outputs."DISPLAY1".overrides]
++            fps = 24
++            speed_percent = 50
++            volume_percent = 30
++            muted = true
++            fill_mode = "fit"
++            options_json = "{}"
++            [outputs."DISPLAY2"]
++            source = "C:/w/2"
++            "#,
++        )
++        .expect("config with overrides");
++        let first = config.for_output("DISPLAY1").renderer;
++        assert_eq!((first.fps, first.speed, first.muted), (24, 0.5, true));
++        assert_eq!(first.options_json.as_deref(), Some("{}"));
++        assert_eq!(config.for_output("DISPLAY2").renderer.fps, 60);
++        assert!(config.output_paused("DISPLAY1"));
++        assert!(!config.output_paused("DISPLAY2") && !config.output_paused("DISPLAY3"));
++    }
++}
+diff --git a/src/ipc.rs b/src/ipc.rs
+index ba817da..0397d4c 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -608,18 +608,42 @@ fn windows_pipe_name_utf16() -> Vec<u16> {
+         .chars()
+         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+         .collect::<String>();
+-    format!("\\\\.\\pipe\\we-layerd-control-{}\0", user.to_ascii_lowercase())
++    format!(
++        "\\\\.\\pipe\\we-layerd-control-{}{}\0",
++        user.to_ascii_lowercase(),
++        windows_instance_suffix()
++    )
+         .encode_utf16()
+         .collect()
+ }
+ 
++/// An embedding application sets `WE_LAYERD_INSTANCE` so its private daemon and a separately
++/// installed we-layerd never answer each other's commands.
++#[cfg(windows)]
++fn windows_instance_suffix() -> String {
++    std::env::var("WE_LAYERD_INSTANCE")
++        .ok()
++        .map(|name| {
++            name.chars()
++                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
++                .take(64)
++                .collect::<String>()
++        })
++        .filter(|name| !name.is_empty())
++        .map(|name| format!("-{}", name.to_ascii_lowercase()))
++        .unwrap_or_default()
++}
++
+ #[cfg(windows)]
+ fn acquire_windows_instance_lock() -> Result<WindowsInstanceLock> {
+     use windows_sys::Win32::{
+         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+         System::Threading::CreateMutexW,
+     };
+-    let name: Vec<u16> = "Local\\we-layerd-instance-lock\0".encode_utf16().collect();
++    let name: Vec<u16> =
++        format!("Local\\we-layerd-instance-lock{}\0", windows_instance_suffix())
++            .encode_utf16()
++            .collect();
+     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+     if handle.is_null() {
+         let err = unsafe { GetLastError() };
