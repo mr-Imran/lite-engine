@@ -32,8 +32,8 @@ grow under the pointer.
 - Nothing of Windows is replaced. Everything goes back when Lite Engine ends, even if it is killed.
 
 **It stays out of the way**
-- It stops when windows cover the desktop, in full-screen games, and for programs you name. On battery
-  it shows half as many pictures.
+- It stops when windows cover the desktop, in full-screen games, and for programs you name. When
+  Windows saves battery, it shows half as many pictures.
 - The window is a program of its own. When it is closed, it is gone.
 - Updates come from the releases of this repository, are checked against their SHA-256, and are only
   installed when you say so.
