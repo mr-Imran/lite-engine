@@ -200,6 +200,8 @@ dependencies = [
 name = "lite-sources"
 version = "4.1.0"
 dependencies = [
+ "lite-net",
+ "serde_json",
  "windows",
 ]
 
@@ -219,6 +221,7 @@ dependencies = [
  "lite-desktop",
  "lite-net",
  "lite-scenes",
+ "lite-style",
  "lite-widgets",
  "qrcodegen",
  "serde",

@@ -2,9 +2,9 @@
 
 use crate::area::Area;
 use crate::colours::Colour;
+use crate::outline::{parse, Step};
 use lite_core::settings::Widget;
 use lite_widgets::Now;
-use crate::outline::{parse, Step};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::core::{w, Interface, Result, PCWSTR};
@@ -88,6 +88,7 @@ pub struct Paint {
     shapes: HashMap<usize, ID2D1PathGeometry1>,
     round: ID2D1StrokeStyle1,
     widgets: Option<lite_widgets::Canvas>,
+    lives: HashMap<u64, lite_widgets::Life>,
     frame: u64,
     size: (u32, u32),
     scale: f32,
@@ -163,6 +164,7 @@ impl Paint {
                 images: HashMap::new(),
                 shapes: HashMap::new(),
                 widgets: None,
+            lives: HashMap::new(),
                 frame: 0,
                 size,
                 scale,
@@ -237,6 +239,7 @@ impl Paint {
     pub fn rest(&mut self) {
         self.texts.clear();
         self.images.clear();
+        self.lives.clear();
         if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
             unsafe { device.Trim() };
         }
@@ -442,35 +445,6 @@ impl Paint {
         }
     }
 
-    /// The same picture of a widget that is on the desktop, as large as `area`.
-    pub fn widget(&mut self, widget: &Widget, now: &Now, area: &Area, solid: f32) {
-        if self.widgets.is_none() {
-            self.widgets = self.to.cast().and_then(|to| lite_widgets::Canvas::new(&to)).ok();
-        }
-        let Some(canvas) = &self.widgets else {
-            return;
-        };
-        let scale = area.w / lite_widgets::size(widget.kind).0;
-        let to = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: area.x, M32: area.y };
-        unsafe {
-            if solid < 1.0 {
-                let layer = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: rect(area),
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: solid,
-                    ..Default::default()
-                };
-                self.to.PushLayer(&layer, None);
-            }
-            self.to.SetTransform(&to);
-            lite_widgets::draw(canvas, widget, now);
-            self.to.SetTransform(&Matrix3x2::identity());
-            if solid < 1.0 {
-                self.to.PopLayer();
-            }
-        }
-    }
-
     fn outline(&self, steps: &[Step]) -> Result<ID2D1PathGeometry1> {
         let point = |x: f32, y: f32| Vector2 { X: x, Y: y };
         unsafe {
@@ -502,7 +476,23 @@ impl Paint {
         }
     }
 
-    /// Nothing is painted outside of the area until [`Paint::unclip`].
+    /// The same picture of a widget that is on the desktop, as wide as `area`. `screen` is where the
+    /// screen is on which it lies, for the wallpaper behind it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn widget(&mut self, key: u64, widget: &Widget, look: &lite_widgets::Look, screen: &Area, now: &Now, area: &Area, solid: f32) {
+        if self.widgets.is_none() {
+            self.widgets = self.to.cast().and_then(|to| lite_widgets::Canvas::new(&to)).ok();
+        }
+        let Some(canvas) = &self.widgets else {
+            return;
+        };
+        let scale = area.w / lite_widgets::size(widget).0;
+        let around = ((screen.x - area.x) / scale, (screen.y - area.y) / scale, screen.w / scale, screen.h / scale);
+        let life = self.lives.entry(key).or_insert_with(lite_widgets::Life::still);
+        life.frame(0.0);
+        canvas.moved(solid, scale, (0.0, 0.0), (area.x, area.y), || lite_widgets::draw(canvas, widget, look, around, now, life));
+    }
+
     pub fn clip(&self, area: &Area) {
         unsafe { self.to.PushAxisAlignedClip(&rect(area), D2D1_ANTIALIAS_MODE_ALIASED) };
     }

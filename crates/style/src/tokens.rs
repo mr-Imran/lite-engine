@@ -144,6 +144,33 @@ const BLACK: Colour = Colour::hex(0x00_00_00);
 /// How solid a panel is that has a soft picture behind it.
 const GLASS: f32 = 0.78;
 
+/// Where a value becomes a warning, and where it is critical. The network has no such values, and a
+/// graphics chip is meant to be busy.
+fn limits(metric: Metric) -> Option<(f32, f32)> {
+    match metric {
+        Metric::Processor | Metric::Memory => Some((85.0, 95.0)),
+        Metric::Disk => Some((90.0, 98.0)),
+        Metric::Heat => Some((80.0, 90.0)),
+        Metric::Graphics | Metric::Network => None,
+    }
+}
+
+impl Level {
+    /// It has to fall some way below a limit again before a warning ends. Otherwise it would flicker.
+    pub fn of(metric: Metric, value: f32, before: Self) -> Self {
+        const BACK: f32 = 4.0;
+        let Some((warning, critical)) = limits(metric) else {
+            return Self::Fine;
+        };
+        let from = |limit: f32, own: Self| if before >= own { limit - BACK } else { limit };
+        match value {
+            _ if value >= from(critical, Self::Critical) => Self::Critical,
+            _ if value >= from(warning, Self::Warning) => Self::Warning,
+            _ => Self::Fine,
+        }
+    }
+}
+
 impl Palette {
     /// `clear` is whether what is behind may shine through.
     pub fn new(light: bool, accent: [u8; 3], clear: bool) -> Self {
@@ -167,7 +194,7 @@ impl Palette {
                 muted: Colour::hex(0x55_5C_69),
                 accent,
                 on_accent,
-                warning: Colour::hex(0xB4_54_00),
+                warning: Colour::hex(0xA8_4E_00),
                 critical: Colour::hex(0xC4_26_2E),
             }
         } else {
@@ -278,5 +305,18 @@ mod tests {
         assert_eq!(palette.graph(Metric::Disk, Level::Fine), palette.metric(Metric::Disk));
         assert_eq!(palette.graph(Metric::Disk, Level::Critical), palette.critical);
         assert_eq!(palette.value(Level::Fine), palette.text);
+    }
+
+    #[test]
+    fn a_warning_does_not_flicker() {
+        let mut now = Level::Fine;
+        let mut seen = Vec::new();
+        for value in [80.0, 86.0, 84.0, 86.0, 82.0, 80.0, 84.0, 96.0, 92.0, 90.0, 10.0] {
+            now = Level::of(Metric::Processor, value, now);
+            seen.push(now);
+        }
+        use Level::{Critical, Fine, Warning};
+        assert_eq!(seen, [Fine, Warning, Warning, Warning, Warning, Fine, Fine, Critical, Critical, Warning, Fine]);
+        assert_eq!(Level::of(Metric::Graphics, 100.0, Fine), Fine, "a busy graphics chip is nothing to worry about");
     }
 }

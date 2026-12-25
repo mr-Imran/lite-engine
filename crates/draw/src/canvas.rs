@@ -52,8 +52,8 @@ pub struct Canvas {
     book: Book,
     falls: RefCell<HashMap<Ends, ID2D1LinearGradientBrush>>,
     lights: RefCell<HashMap<Ends, ID2D1RadialGradientBrush>>,
-    /// Pictures of songs, by their number: the one that is shown, and the one before.
-    covers: RefCell<Vec<(u64, ID2D1Bitmap)>>,
+    /// Pictures of songs and wallpapers, by their number.
+    covers: RefCell<Vec<(u64, ID2D1BitmapBrush)>>,
     /// Everything is less solid by this factor.
     fade: Cell<f32>,
     /// How large everything is and where, on top of the resolution.
@@ -62,6 +62,7 @@ pub struct Canvas {
 
 /// More different colours than that do not have to be kept.
 const MOST: usize = 64;
+const COVERS: usize = 8;
 
 impl Canvas {
     pub fn new(to: &ID2D1RenderTarget) -> Result<Self> {
@@ -385,6 +386,14 @@ impl Canvas {
 
     /// Draws the picture of a song so that it fills `spot`.
     pub fn cover(&self, cover: &Cover, spot: Spot, radius: f32) {
+        let (w, h) = (cover.size.0 as f32, cover.size.1 as f32);
+        let scale = (spot.2 / w).max(spot.3 / h);
+        let whole = (spot.0 + (spot.2 - w * scale) / 2.0, spot.1 + (spot.3 - h * scale) / 2.0, w * scale, h * scale);
+        self.through_hole(cover, whole, spot, radius);
+    }
+
+    /// The part of a picture that is seen through `spot`, if all of it is as large as `whole`.
+    pub fn through_hole(&self, cover: &Cover, whole: Spot, spot: Spot, radius: f32) {
         let mut known = self.covers.borrow_mut();
         if !known.iter().any(|(number, _)| *number == cover.number) {
             let about = D2D1_BITMAP_PROPERTIES {
@@ -394,23 +403,24 @@ impl Canvas {
             };
             let size = D2D_SIZE_U { width: cover.size.0, height: cover.size.1 };
             let made = unsafe { self.to.CreateBitmap(size, Some(cover.pixels.as_ptr().cast()), cover.size.0 * 4, &about) };
-            // The new one is seen while the old one fades away, so two are kept.
-            if known.len() > 1 {
+            let Ok(brush) = made.and_then(|bitmap| unsafe { self.to.CreateBitmapBrush(&bitmap, None, None) }) else {
+                return;
+            };
+            // A new one is seen while an old one fades away, and there is one for every screen.
+            if known.len() >= COVERS {
                 known.remove(0);
             }
-            known.extend(made.ok().map(|bitmap| (cover.number, bitmap)));
+            known.push((cover.number, brush));
         }
-        let Some((_, bitmap)) = known.iter().find(|(number, _)| *number == cover.number) else {
+        let Some((_, brush)) = known.iter().find(|(number, _)| *number == cover.number) else {
             return;
         };
-        let (w, h) = (cover.size.0 as f32, cover.size.1 as f32);
-        let scale = (spot.2 / w).max(spot.3 / h);
-        let to = Matrix3x2 { M11: scale, M22: scale, M31: spot.0 + (spot.2 - w * scale) / 2.0, M32: spot.1 + (spot.3 - h * scale) / 2.0, ..Default::default() };
-        let _ = unsafe { self.to.CreateBitmapBrush(bitmap, None, None) }.map(|brush| unsafe {
+        let to = Matrix3x2 { M11: whole.2 / cover.size.0 as f32, M22: whole.3 / cover.size.1 as f32, M31: whole.0, M32: whole.1, ..Default::default() };
+        unsafe {
             brush.SetTransform(&to);
             brush.SetOpacity(self.fade.get());
-            self.to.FillRoundedRectangle(&rounded(spot, radius), &brush);
-        });
+            self.to.FillRoundedRectangle(&rounded(spot, radius), brush);
+        }
     }
 }
 

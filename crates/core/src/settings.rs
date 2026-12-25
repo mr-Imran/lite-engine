@@ -60,6 +60,7 @@ choice!(WidgetKind {
     Calendar,
     Day,
     Weather,
+    Batteries,
     Meter,
     Liquid,
     Rings,
@@ -75,12 +76,12 @@ choice!(
     Format { Small, Wide, Large, Huge }
 );
 choice!(
-    /// Light or dark widgets. By itself, they are what the wallpaper is.
+    /// Light or dark widgets. By itself, they are what Windows is.
     Shade { Auto, Light, Dark }
 );
 choice!(
     /// What a meter shows.
-    Measure { Processor, Memory, Graphics, Disk, Battery }
+    Measure { Processor, Memory, Graphics, Disk }
 );
 choice!(
     /// Where the colours of the window come from if none was chosen.
@@ -260,7 +261,7 @@ group!(Widgets {
     /// How much of the colour of the glass there is, in percent.
     solid: u8 = 55,
     shade: Shade = Shade::Auto,
-    /// `None` takes the colours of the wallpaper.
+    /// `None` is the colour that the window has, so that of Windows or of the wallpaper.
     colour: Option<[u8; 3]> = None,
     items: Vec<Widget> = Vec::new(),
 });

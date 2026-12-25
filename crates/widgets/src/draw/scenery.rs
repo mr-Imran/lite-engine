@@ -1,12 +1,11 @@
-//! The sky, how far the day is, and notes.
+//! The sky as it is at this hour.
 
-use super::{chance, left, middle, right, View};
-use lite_draw::{around, Canvas, Point};
-use super::{BLACK, Ink, WHITE};
+use super::*;
+use lite_draw::{around, Point};
 use std::f32::consts::PI;
 
 /// A cloud with a flat base; `size` is about a quarter of its width.
-fn cloud(on: &Canvas, (x, y): Point, size: f32, ink: Ink) {
+pub(super) fn cloud(on: &Canvas, (x, y): Point, size: f32, ink: Ink) {
     on.dot((x - size * 1.05, y - size * 0.36), size * 0.72, ink);
     on.dot((x - size * 0.15, y - size * 0.86), size * 1.02, ink);
     on.dot((x + size * 0.98, y - size * 0.46), size * 0.80, ink);
@@ -34,11 +33,10 @@ fn sky_at(hour: f32) -> (Ink, Ink) {
 }
 
 /// The sky as it is at this hour, with the sun or the moon where it belongs.
-pub(super) fn sky(on: &Canvas, v: &View) {
-    const ROUND: f32 = 26.0;
+pub(super) fn sky(on: &Canvas, v: &View, _: &mut Life) {
     let hour = v.now.time.of_day() * 24.0;
     let (top, bottom) = sky_at(hour);
-    let solid = if v.has_card() { 0.35 + 0.65 * v.solid } else { 0.0 };
+    let solid = if v.has_card() { 0.35 + 0.65 * v.look.solid } else { 0.0 };
     if v.has_card() {
         on.fall(v.all(), ROUND, top.at(solid), bottom.at(solid));
     }
@@ -77,63 +75,19 @@ pub(super) fn sky(on: &Canvas, v: &View) {
         _ if (18.0..23.0).contains(&hour) => "Good evening",
         _ => "Good night",
     };
-    let shade = |text: &str, how, spot: (f32, f32, f32, f32), ink: Ink| {
-        on.text(text, how, (spot.0, spot.1 + 1.2, spot.2, spot.3), BLACK.at(0.34));
+    v.edge(on);
+    // The sky is light at noon, also with a card.
+    let shade = |text: &str, how, spot: Spot, ink: Ink| {
+        on.text(text, how, (spot.0, spot.1 + 1.0, spot.2, spot.3), BLACK.at(0.36));
         on.text(text, how, spot, ink);
     };
     let (time, half) = v.clock();
-    shade(&time, left(44.0, 300), (20.0, 12.0, 180.0, 56.0), WHITE);
-    shade(half, left(13.0, 600), (22.0, 64.0, 60.0, 18.0), WHITE.at(0.9));
-    shade(greeting, left(16.0, 600), (21.0, v.h - 54.0, v.w - 42.0, 22.0), WHITE);
-    shade(&v.date(), left(12.5, 400), (21.0, v.h - 33.0, v.w - 42.0, 19.0), WHITE.at(0.92));
-}
-
-/// How much of the day, the week and the year is over.
-pub(super) fn day(on: &Canvas, v: &View) {
-    v.card(on, 24.0);
-    let time = &v.now.time;
-    let today = time.of_day();
-    let c = (106.0, 84.0);
-    let at = |share: f32| (c.0 - 78.0 * (PI * share).cos(), c.1 - 58.0 * (PI * share).sin());
-    let part = |from: f32, to: f32| -> Vec<Point> { (0..=36).map(|step| at(from + (to - from) * step as f32 / 36.0)).collect() };
-    on.path(&part(today, 1.0), 3.0, v.ink.at(0.16));
-    on.path(&part(0.0, today), 9.0, v.colour.at(0.20));
-    on.path(&part(0.0, today), 3.4, v.colour);
-    on.line((c.0 - 86.0, c.1), (c.0 + 86.0, c.1), 1.0, v.ink.at(0.16));
-    let run = v.phase(3.2, 0.0);
-    on.glow(at(run * today), 8.0, WHITE.at(0.75 * (run * PI).sin()));
-    let light = Ink::hex(if (6..19).contains(&time.hour) { 0xFF_C8_3D } else { 0xC6_CF_FF });
-    on.glow(at(today), 21.0 + 2.5 * v.swing(3.0, 0.0), light.at(0.6));
-    on.dot(at(today), 7.5, light);
-    v.text(on, &format!("{:.0} %", (today * 100.0).floor()), middle(23.0, 600), (c.0 - 45.0, c.1 - 37.0, 90.0, 32.0), v.ink);
-
-    let rows = [("Today", today, 0.0), ("This week", time.of_week(true), 26.0), ("This year", time.of_year(), 52.0)];
-    let (x, wide) = (214.0, v.w - 234.0);
-    for (index, (name, share, by)) in rows.into_iter().enumerate() {
-        let y = 14.0 + 28.0 * index as f32;
-        v.text(on, name, left(12.0, 400), (x, y, wide, 16.0), v.soft);
-        v.text(on, &format!("{:.0} %", (share * 100.0).floor()), right(12.0, 600), (x, y, wide, 16.0), v.ink);
-        on.fill((x, y + 18.0, wide, 5.0), 2.5, v.ink.at(0.14));
-        let full = (wide * share.clamp(0.0, 1.0)).max(5.0);
-        on.fill((x, y + 18.0, full, 5.0), 2.5, v.colour.turned(by));
-        if full > 24.0 {
-            let run = v.phase(2.8, 0.2 * index as f64);
-            on.fill((x + run * (full - 16.0), y + 19.0, 16.0, 3.0), 1.5, WHITE.at(0.6 * (run * PI).sin()));
-        }
-    }
-}
-
-pub(super) fn note(on: &Canvas, v: &View) {
-    v.card(on, 18.0);
-    if v.has_card() {
-        on.fill((16.0, 18.0, 4.0, v.h - 36.0), 2.0, v.colour);
-    }
-    let text = if v.widget.text.trim().is_empty() { "Write something here in the window of Lite Engine." } else { v.widget.text.as_str() };
-    let spot = (32.0, 15.0, v.w - 48.0, v.h - 30.0);
-    if !v.has_card() {
-        on.words(text, left(16.0, 400), (spot.0, spot.1 + 1.2, spot.2, spot.3), BLACK.at(0.5));
-    }
-    on.words(text, left(16.0, 400), spot, v.ink);
+    let how = left(letters(44.0, 600));
+    on.number(&time, how, (PAD - 2.0, 13.0, 180.0, 56.0), BLACK.at(0.30));
+    let wide = on.number(&time, how, (PAD - 2.0, 12.0, 180.0, 56.0), WHITE);
+    shade(half, left(STRONG), (PAD + wide + 6.0, 38.0, 60.0, 20.0), WHITE);
+    shade(greeting, left(TITLE), (PAD, v.h - 54.0, v.inner(), 22.0), WHITE);
+    shade(&v.date(), left(LABEL), (PAD, v.h - 33.0, v.inner(), 19.0), WHITE);
 }
 
 #[cfg(test)]

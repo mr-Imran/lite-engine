@@ -1,14 +1,14 @@
 //! Looks, rules for pausing, changing wallpapers, and what this program is.
 
-use super::{card, row, ROW};
+use super::{card, dot, row, ROW};
 use crate::app::{Later, Shared};
 use crate::area::Area;
-use crate::colours::{Colour, ACCENTS};
+use crate::colours::ACCENTS;
 use crate::paint::{Font, Side};
 use crate::ui::{icon, id, Cursor, Kind, Role, Ui};
 use crate::updates::{self, Stage};
 use crate::window::clipboard;
-use lite_core::settings::{program_name, OnBattery, Order, Theme};
+use lite_core::settings::{program_name, Follow, OnBattery, Order, Theme};
 use lite_desktop::sign_in;
 
 #[derive(Default)]
@@ -66,7 +66,6 @@ impl SettingsPage {
     fn look(&mut self, ui: &mut Ui, place: &mut Area, shared: &mut Shared) {
         let look = &mut shared.model.settings.look;
         card(ui, place, "Appearance", "", 2.0 * ROW, |ui, mut area| {
-            let c = *ui.colours;
             let themes = [Theme::System, Theme::Light, Theme::Dark, Theme::Black];
             let at = themes.iter().position(|theme| *theme == look.theme).unwrap_or(0);
             let control = row(ui, &mut area, "Theme", "", 340.0);
@@ -74,28 +73,18 @@ impl SettingsPage {
                 look.theme = themes[theme];
             }
             let mut control = row(ui, &mut area, "Accent colour", "", 340.0);
-            let choices = std::iter::once(("As Windows", None)).chain(ACCENTS.map(|(name, colour)| (name, Some(colour))));
-            for (index, (name, colour)) in choices.enumerate() {
-                let dot = control.cut_left(30.0).middle(24.0, 24.0);
-                control.cut_left(10.0);
-                let own = id("accent").of(index);
-                let chosen = look.accent == colour;
-                let touch = ui.touch(own, &dot, Role::Choice, name, if chosen { "chosen" } else { "" });
-                match colour {
-                    Some([r, g, b]) => ui.paint.fill(&dot, 12.0, Colour([r, g, b, 255].map(|part| f32::from(part) / 255.0))),
-                    None => {
-                        ui.paint.fill(&dot, 12.0, c.field);
-                        ui.text(icon::SCREEN, Font::ICON.sized(11.0), &dot, c.dim);
-                    }
+            let own = id("accent");
+            let mut follows = |ui: &mut Ui, index: usize, name: &str, sign: &str, follow: Follow| {
+                let chosen = look.accent.is_none() && look.follow == follow;
+                if dot(ui, own.of(index), &mut control, name, None, sign, chosen) {
+                    (look.accent, look.follow) = (None, follow);
                 }
-                let on = ui.moving(own, 0, if chosen { 1.0 } else { f32::from(u8::from(touch.hover || touch.focus)) * 0.4 });
-                ui.paint.frame(&dot.inside(-4.0), 16.0, 2.0, c.text.at(on));
-                ui.tip(own, &dot, &touch, name);
-                if touch.hover {
-                    ui.cursor = Cursor::Hand;
-                }
-                if touch.clicked {
-                    look.accent = colour;
+            };
+            follows(ui, 0, "As Windows", icon::SCREEN, Follow::Windows);
+            follows(ui, 1, "From the wallpaper", icon::PICTURE, Follow::Wallpaper);
+            for (index, (name, colour)) in ACCENTS.into_iter().enumerate() {
+                if dot(ui, own.of(index + 2), &mut control, name, Some(colour), "", look.accent == Some(colour)) {
+                    look.accent = Some(colour);
                 }
             }
         });

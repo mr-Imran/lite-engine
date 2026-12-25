@@ -246,6 +246,12 @@ pub struct Spring {
     rests: bool,
 }
 
+impl Default for Spring {
+    fn default() -> Self {
+        Self::at(0.0)
+    }
+}
+
 impl Spring {
     pub const fn at(value: f32) -> Self {
         Self { to: value, pull: MOVE, away: 0.0, speed: 0.0, began: 0.0, rests: true }

@@ -1,9 +1,10 @@
 //! What the numbers on the taskbar tell the panel once in a second. The panel is a program of its own,
 //! so everything has to go from one to the other as plain numbers.
 
-use crate::feed::{Known, Levels, Ring};
+use crate::feed::{Known, Levels};
 use lite_bar::seat::Seat;
 use lite_bar::Edge;
+use lite_sources::{Ring, PAST};
 use lite_style::tokens::Level;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
@@ -76,10 +77,10 @@ impl Letter {
         }
         for ring in rings(&mut known) {
             let count = next()? as usize;
-            for index in 0..crate::feed::PAST {
+            for index in 0..PAST {
                 let value = f32::from_bits(next()?);
                 // The first ones are nothing yet, if it was not a whole minute.
-                if index + count >= crate::feed::PAST && value.is_finite() {
+                if index + count >= PAST && value.is_finite() {
                     ring.push(value);
                 }
             }

@@ -1,27 +1,177 @@
-//! How busy the computer is.
+//! How busy the computer is, and how full its batteries are.
 
-use super::{chance, left, middle, right, View};
-use lite_draw::{Canvas, Point};
-use super::{BLACK, Ink, WHITE};
-use lite_sources::PAST;
+use super::*;
+use lite_draw::{sign, Graph, Point};
+use lite_sources::power::{Battery, Device};
+use lite_sources::{Ring, PAST};
+use lite_style::motion::Timeline;
+use lite_style::tokens::Metric;
 use std::f32::consts::{PI, TAU};
 
-const LOADS: [&str; 3] = ["CPU", "Memory", "GPU"];
+/// So many seconds are seen on a graph.
+const SEEN: usize = 60;
 
-fn colour(light: Ink, percent: f32) -> Ink {
-    if percent >= 90.0 { Ink::hex(0xF0_44_4C) } else { light }
+fn percent(value: f32) -> Short {
+    Short::of(format_args!("{value:.0} %"))
+}
+
+/// The usual colour, or a warning.
+fn busy(v: &View, load: f32, usual: Ink) -> Ink {
+    if load >= 95.0 { v.palette.critical } else { usual }
+}
+
+/// The last minute, which wanders to the left all the time and not only when there is a new value.
+#[allow(clippy::too_many_arguments)]
+fn graph(on: &Canvas, v: &View, graph: &mut Graph, line: &Timeline, ring: &Ring, top: f32, spot: Spot, ink: Ink) {
+    let step = spot.2 / SEEN as f32;
+    let first = PAST - ring.count();
+    // The picture of a graph also depends on which of the last seconds were measured.
+    let number = v.now.number << 8 | ring.count() as u64;
+    if graph.is_old(number, top, (spot.2, spot.3)) {
+        graph.make(on, ring.iter().skip(first), number, top, step, (spot.2, spot.3));
+    }
+    let gone = if v.ticks && line.moves { v.now.at.map_or(1.0, |at| at.elapsed().as_secs_f32().min(1.0)) } else { 1.0 };
+    on.graph(graph, spot, ((PAST - 2 - SEEN) as f32 + gone - first as f32) * step, ink);
+}
+
+pub(super) fn meter(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let (sign, name, metric, ring) = match v.widget.measure {
+        Measure::Processor => (sign::PROCESSOR, "Processor", Metric::Processor, &v.now.past[0]),
+        Measure::Memory => (sign::MEMORY, "Memory", Metric::Memory, &v.now.past[1]),
+        Measure::Graphics => (sign::GRAPHICS, "Graphics", Metric::Graphics, &v.now.past[2]),
+        Measure::Disk => (sign::DRIVE, "Drives", Metric::Disk, &v.now.past[3]),
+    };
+    let load = ring.last();
+    let shown = life.number(0, load);
+    let (ink, line, light) = life.state(0, metric, load, &v.palette);
+    v.sign(on, sign, 16.0, (PAD, 15.0, 16.0, 18.0), v.soft);
+    v.text(on, name, left(LABEL), (PAD + 24.0, 14.0, v.inner() - 24.0, 20.0), v.soft);
+    if light > 0.0 {
+        on.glow((PAD + 40.0, 62.0), 54.0, ink.at(0.30 * light));
+    }
+    v.number(on, &percent(shown), left(letters(36.0, 600)), (PAD - 1.0, 40.0, v.inner(), 44.0), ink);
+    graph(on, v, &mut life.graphs[0], &life.line, ring, 100.0, (PAD, 92.0, v.inner(), v.h - 92.0 - 14.0), line);
+}
+
+/// Three rings around each other.
+pub(super) fn rings(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let c = (UNIT / 2.0, UNIT / 2.0);
+    let rows = [("Processor", Metric::Processor), ("Memory", Metric::Memory), ("Graphics", Metric::Graphics)];
+    for (index, (name, metric)) in rows.into_iter().enumerate() {
+        let load = v.now.past[index].last();
+        let share = life.sweep(index, load);
+        let (ink, line, _) = life.state(index, metric, load, &v.palette);
+        let radius = 57.0 - 14.0 * index as f32;
+        on.ring(c, radius, 9.0, v.palette.track);
+        on.arc(c, radius, 0.0, (share / 100.0).clamp(0.008, 1.0), 9.0, line);
+        if v.format == Format::Small {
+            continue;
+        }
+        let (x, y) = (UNIT + 8.0, 22.0 + 40.0 * index as f32);
+        on.dot((x + 4.0, y + 16.0), 4.0, line);
+        v.text(on, name, left(BODY), (x + 18.0, y, 90.0, 32.0), v.soft);
+        v.number(on, &percent(share), right(FIGURE), (x, y, v.w - x - PAD, 32.0), ink);
+    }
+}
+
+/// Kilobytes and more, as the panel of the taskbar writes them.
+fn speed(bytes: f32) -> Short {
+    let (value, unit) = Short::bytes(f64::from(bytes));
+    Short::of(format_args!("{} {unit}/s", &*value))
+}
+
+/// The next larger number that people like to read: 1, 2 or 5 with zeros.
+fn round_up(value: f32) -> f32 {
+    let ten = 10f32.powf(value.max(1.0).log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|step| step * ten).find(|step| *step >= value).unwrap_or(value)
+}
+
+/// What came and went over the network in the last minute.
+pub(super) fn network(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let hue = v.palette.metric(Metric::Network);
+    let [down, up] = &v.now.net;
+    let top = round_up(down.top().max(up.top()).max(50e3));
+    let half = v.inner() / 2.0;
+    for (index, (sign, name, ring, ink)) in [(sign::DOWN, "Download", down, hue), (sign::UP, "Upload", up, v.soft)].into_iter().enumerate() {
+        let x = PAD + half * index as f32;
+        v.sign(on, sign, 11.0, (x, 15.0, 14.0, 18.0), ink);
+        v.text(on, name, left(LABEL), (x + 20.0, 14.0, half - 20.0, 20.0), v.soft);
+        v.number(on, &speed(ring.last()), left(FIGURE), (x, 35.0, half, 28.0), v.ink);
+    }
+    let spot = (PAD, 74.0, v.inner(), v.h - 74.0 - 14.0);
+    let [first, second] = &mut life.graphs;
+    graph(on, v, second, &life.line, up, top, spot, v.soft.at(0.8));
+    graph(on, v, first, &life.line, down, top, spot, hue);
+}
+
+fn sign_of(device: Device) -> char {
+    match device {
+        Device::Computer => sign::COMPUTER,
+        Device::Mouse => sign::MOUSE,
+        Device::Keyboard => sign::KEYBOARD,
+        Device::Headphones => sign::HEADPHONES,
+        Device::Gamepad => sign::GAMEPAD,
+        Device::Pen => sign::PEN,
+        Device::Other => sign::BLUETOOTH,
+    }
+}
+
+/// A ring for everything that has a battery.
+pub(super) fn batteries(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let all = &v.now.batteries;
+    if all.is_empty() {
+        let about = if v.format == Format::Small { "Bluetooth devices show up here once connected." } else { "This computer has none. Bluetooth devices show up here once they are connected and report their charge." };
+        return v.hint(on, sign::BLUETOOTH, "No battery", about);
+    }
+    let small = v.format == Format::Small;
+    let count = all.len().min(4);
+    // Beside each other, or two by two.
+    let columns = if small { count.min(2) } else { count };
+    let one = (v.w - 16.0) / columns as f32;
+    let rows = count.div_ceil(columns);
+    let high = (v.h - 16.0) / rows as f32;
+    for (index, Battery { name, device, level, charges }) in all.iter().take(count).enumerate() {
+        let (x, y) = (8.0 + one * (index % columns) as f32, 8.0 + high * (index / columns) as f32);
+        let radius = if small && count > 1 { 21.0 } else { 34.0 };
+        let c = (x + one / 2.0, y + if small && rows > 1 { 27.0 } else if small { high / 2.0 - 10.0 } else { 48.0 });
+        let share = life.sweep(index, f32::from(*level)) / 100.0;
+        let ink = match level {
+            _ if *charges => v.colour,
+            0..=10 => v.palette.critical,
+            11..=20 => v.palette.warning,
+            _ => v.colour,
+        };
+        let wide = if radius > 30.0 { 6.0 } else { 4.5 };
+        on.ring(c, radius, wide, v.palette.track);
+        on.arc(c, radius, 0.0, share.clamp(0.01, 1.0), wide, ink);
+        v.sign(on, sign_of(*device), radius * 0.72, (c.0 - radius, c.1 - radius, 2.0 * radius, 2.0 * radius), v.ink);
+        let said = Short::of(format_args!("{level} %"));
+        let below = c.1 + radius + if radius > 30.0 { 10.0 } else { 5.0 };
+        let how = middle(if radius > 30.0 { STRONG } else { READING });
+        v.number(on, &said, how, (x, below, one, 16.0), v.ink);
+        if *charges {
+            v.sign(on, sign::CHARGES, 11.0, (c.0 + on.number_wide(&said, how) / 2.0 + 2.0, below + 1.0, 13.0, 15.0), v.colour);
+        }
+        if !small {
+            v.text(on, name, middle(LABEL), (x + 4.0, below + 18.0, one - 8.0, 16.0), v.soft);
+        }
+    }
 }
 
 /// Three bowls that are as full as the computer is busy.
-pub(super) fn liquid(on: &Canvas, v: &View) {
-    v.card(on, 24.0);
-    for (index, (name, percent)) in LOADS.into_iter().zip(v.now.loads).enumerate() {
-        let c = (v.w * (1.0 + 2.0 * index as f32) / 6.0, 58.0);
-        bowl(on, v, c, 40.0, percent, colour(v.colour.turned(34.0 * index as f32), percent), index as u32 + 1);
-        let shown = View { widget: v.widget, now: v.now, ..*v };
-        on.text(&format!("{percent:.0} %"), middle(17.0, 600), (c.0 - 38.0, c.1 - 12.0 + 1.0, 76.0, 24.0), BLACK.at(0.35));
-        on.text(&format!("{percent:.0} %"), middle(17.0, 600), (c.0 - 38.0, c.1 - 12.0, 76.0, 24.0), if v.light && percent < 45.0 { v.ink } else { WHITE });
-        shown.text(on, name, middle(12.0, 400), (c.0 - 44.0, 104.0, 88.0, 18.0), v.soft);
+pub(super) fn liquid(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
+    for (index, (name, load)) in ["Processor", "Memory", "Graphics"].into_iter().zip(v.now.loads).enumerate() {
+        let c = (v.w * (1.0 + 2.0 * index as f32) / 6.0, 66.0);
+        bowl(on, v, c, 43.0, load, busy(v, load, v.colour.turned(34.0 * index as f32)), index as u32 + 1);
+        let spot = (c.0 - 38.0, c.1 - 13.0, 76.0, 26.0);
+        on.number(&percent(load), middle(FIGURE), (spot.0, spot.1 + 1.0, spot.2, spot.3), BLACK.at(0.35));
+        on.number(&percent(load), middle(FIGURE), spot, if v.light && load < 45.0 { v.ink } else { WHITE });
+        v.text(on, name, middle(LABEL), (c.0 - 50.0, 121.0, 100.0, 18.0), v.soft);
     }
 }
 
@@ -64,28 +214,6 @@ fn bowl(on: &Canvas, v: &View, c: Point, radius: f32, percent: f32, light: Ink, 
     on.arc(c, radius - 5.0, 0.83, 0.12, 2.2, WHITE.at(0.36));
 }
 
-/// Three rings around each other, with light running along them.
-pub(super) fn rings(on: &Canvas, v: &View) {
-    v.card(on, 26.0);
-    let c = (v.h / 2.0, v.h / 2.0);
-    for (index, (name, percent)) in LOADS.into_iter().zip(v.now.loads).enumerate() {
-        let n = index as f32;
-        let light = colour(v.colour.turned(80.0 * n), percent);
-        let (radius, length) = (48.0 - 13.0 * n, (percent / 100.0).clamp(0.006, 1.0));
-        on.ring(c, radius, 8.0, light.at(0.16));
-        on.arc(c, radius, 0.0, length, 14.0, light.at(0.17 + 0.07 * v.swing(3.6, 0.17 * f64::from(n))));
-        on.arc(c, radius, 0.0, length, 8.0, light);
-        let run = v.phase(3.0 + 0.6 * f64::from(n), 0.0);
-        if length > 0.08 {
-            on.arc(c, radius, run * (length - 0.045), 0.045, 3.0, WHITE.at(0.62 * (run * PI).sin()));
-        }
-        let y = 25.0 + 27.0 * n;
-        on.dot((v.h + 8.0, y + 10.0), 4.0, light);
-        v.text(on, name, left(13.0, 400), (v.h + 20.0, y, 66.0, 20.0), v.soft);
-        v.text(on, &format!("{percent:.0} %"), right(16.0, 600), (v.w - 78.0, y - 2.0, 60.0, 24.0), v.ink);
-    }
-}
-
 /// Height of a heartbeat, for a beat from 0 to 1.
 fn heartbeat(beat: f32) -> f32 {
     const PARTS: [(f32, f32, f32); 5] = [(0.17, 0.030, 0.12), (0.295, 0.014, -0.13), (0.34, 0.017, 1.0), (0.39, 0.016, -0.30), (0.58, 0.045, 0.24)];
@@ -93,11 +221,11 @@ fn heartbeat(beat: f32) -> f32 {
 }
 
 /// The heart of the computer.
-pub(super) fn pulse(on: &Canvas, v: &View) {
-    v.card(on, 24.0);
+pub(super) fn pulse(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
     let load = v.now.loads[0];
-    let light = colour(v.colour, load);
-    let (from, to, base) = (18.0, v.w - 108.0, v.h * 0.60);
+    let light = busy(v, load, v.colour);
+    let (from, to, base) = (18.0, v.w - 122.0, v.h * 0.64);
     for step in 0..=8 {
         let x = from + (to - from) * step as f32 / 8.0;
         on.line((x, 20.0), (x, v.h - 18.0), 1.0, v.ink.at(0.055));
@@ -121,47 +249,13 @@ pub(super) fn pulse(on: &Canvas, v: &View) {
     let head = trace(to);
     on.glow(head, 13.0, light.at(0.6));
     on.dot(head, 3.0, WHITE);
-    let side = |y: f32, high: f32| (v.w - 98.0, y, 80.0, high);
-    v.text(on, "CPU", right(12.0, 400), side(18.0, 17.0), v.soft);
-    v.text(on, &format!("{load:.0} %"), right(27.0, 600), side(33.0, 36.0), v.ink);
-    v.text(on, &format!("GPU {:.0} %", v.now.loads[2]), right(12.0, 400), side(74.0, 17.0), v.soft);
-    v.text(on, &format!("Mem {:.0} %", v.now.loads[1]), right(12.0, 400), side(90.0, 17.0), v.soft);
-}
-
-fn speed(bytes: f32) -> String {
-    match bytes {
-        _ if bytes < 1e3 => format!("{bytes:.0} B/s"),
-        _ if bytes < 1e6 => format!("{:.0} kB/s", bytes / 1e3),
-        _ if bytes < 1e7 => format!("{:.1} MB/s", bytes / 1e6),
-        _ => format!("{:.0} MB/s", bytes / 1e6),
+    let side = |y: f32, high: f32| (v.w - 100.0, y, 100.0 - PAD, high);
+    v.text(on, "Processor", right(LABEL), side(18.0, 17.0), v.soft);
+    v.number(on, &percent(load), right(VALUE), side(35.0, 36.0), v.ink);
+    for (name, load, y) in [("Memory", v.now.loads[1], 86.0), ("Graphics", v.now.loads[2], 112.0)] {
+        v.text(on, name, left(LABEL), side(y, 18.0), v.soft);
+        v.number(on, &percent(load), right(READING), side(y, 18.0), v.ink);
     }
-}
-
-/// What came and went over the network in the last minute.
-pub(super) fn network(on: &Canvas, v: &View) {
-    v.card(on, 24.0);
-    let (down, up) = (v.colour, v.colour.turned(150.0));
-    let most = v.now.net.iter().map(|(down, up)| down.max(*up)).fold(2e4, f32::max);
-    let (from, to, floor, high) = (18.0, v.w - 18.0, v.h - 16.0, 56.0);
-    let line = |of: fn(&(f32, f32)) -> f32| -> Vec<Point> {
-        let count = v.now.net.len();
-        let x = |index: usize| to - (to - from) * (count - 1 - index) as f32 / (PAST - 1) as f32;
-        v.now.net.iter().enumerate().map(|(index, value)| (x(index), floor - high * (of(value) / most).clamp(0.0, 1.0))).collect()
-    };
-    for (points, light) in [(line(|value| value.1), up), (line(|value| value.0), down)] {
-        if let (Some(first), Some(last)) = (points.first(), points.last()) {
-            let mut below = points.clone();
-            below.extend([(last.0, floor), (first.0, floor)]);
-            on.area(&below, light.at(0.18));
-            on.path(&points, 2.0, light);
-        }
-    }
-    on.line((from, floor), (to, floor), 1.0, v.ink.at(0.14));
-    let (received, sent) = v.now.net.last().copied().unwrap_or_default();
-    on.dot((from + 4.0, 26.0), 4.0, down);
-    v.text(on, &format!("In  {}", speed(received)), left(14.0, 600), (from + 16.0, 14.0, 124.0, 24.0), v.ink);
-    on.dot((v.w / 2.0 + 14.0, 26.0), 4.0, up);
-    v.text(on, &format!("Out  {}", speed(sent)), left(14.0, 600), (v.w / 2.0 + 26.0, 14.0, 124.0, 24.0), v.ink);
 }
 
 #[cfg(test)]
@@ -169,8 +263,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn speeds_are_short() {
-        assert_eq!([0.0, 940.0, 45_300.0, 2_340_000.0, 118_000_000.0].map(speed), ["0 B/s", "940 B/s", "45 kB/s", "2.3 MB/s", "118 MB/s"]);
+    fn scales_are_round() {
+        assert_eq!([0.0, 1.0, 1100.0, 50e3, 50.1e3, 7.2e6].map(round_up), [1.0, 1.0, 2000.0, 50e3, 100e3, 10e6]);
     }
 
     #[test]

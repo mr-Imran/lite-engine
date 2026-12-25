@@ -1,6 +1,9 @@
 //! Finds out what the widgets show. Only what is really on the desktop is asked for.
 
-use crate::now::{Cover, Now, Song, Time, PAST};
+use crate::machine::Drives;
+use crate::now::{Cover, Now, Song, Time};
+use crate::power::batteries;
+use crate::weather::Place;
 use crate::sound::Ear;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,9 +30,27 @@ pub struct Needs {
     pub net: bool,
     pub sound: bool,
     pub song: bool,
+    pub drives: bool,
+    pub batteries: bool,
+}
+
+impl Needs {
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            loads: self.loads || other.loads,
+            net: self.net || other.net,
+            sound: self.sound || other.sound,
+            song: self.song || other.song,
+            drives: self.drives || other.drives,
+            batteries: self.batteries || other.batteries,
+        }
+    }
 }
 
 const SECOND: Duration = Duration::from_millis(990);
+const SOON: Duration = Duration::from_millis(300);
+/// Batteries do not change fast.
+const MINUTE: Duration = Duration::from_secs(60);
 
 fn number(time: FILETIME) -> u64 {
     u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
@@ -42,6 +63,11 @@ pub struct Sources {
     loads: Option<Loads>,
     net: Option<(u64, u64, Instant)>,
     songs: Option<Songs>,
+    drives: Option<Drives>,
+    powered: Option<Instant>,
+    /// Where somebody wants to know the weather, and who is told that there is an answer.
+    places: Vec<Place>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The loads as they were asked for; what is shown follows them softly.
     aim: [f32; 3],
     before: Option<Instant>,
@@ -63,11 +89,23 @@ impl Sources {
         }
         if !needs.net {
             self.net = None;
-            now.net.clear();
+            now.net = Default::default();
         }
+        if !needs.drives {
+            self.drives = None;
+        }
+        if !needs.loads && !needs.drives {
+            now.past = Default::default();
+        }
+        self.powered = None;
         if !needs.song {
             (self.songs, now.song) = (None, Song::default());
         }
+    }
+
+    /// `wake` is called from another thread when the weather has changed.
+    pub fn set_places(&mut self, places: Vec<Place>, wake: Arc<dyn Fn() + Send + Sync>) {
+        (self.places, self.wake) = (places, Some(wake));
     }
 
     pub fn is_silent(&self) -> bool {
@@ -87,9 +125,31 @@ impl Sources {
             now.song.at += past.as_secs_f64();
         }
         if self.second.is_none_or(|second| at - second >= SECOND) {
-            self.second = Some(at);
+            // What is asked for the first time has nothing yet to be compared with, so the next time is soon.
+            let new = self.needs.loads && self.loads.is_none() || self.needs.drives && self.drives.is_none() || self.needs.net && self.net.is_none();
+            self.second = if new { at.checked_sub(SECOND - SOON) } else { Some(at) };
+            (now.number, now.at) = (now.number + 1, Some(at));
             if self.needs.loads {
+                let known = self.loads.is_some();
                 self.aim = self.loads.get_or_insert_with(Loads::new).look();
+                if known {
+                    now.past.iter_mut().zip(self.aim).for_each(|(ring, load)| ring.push(load));
+                } else {
+                    (self.aim[0], self.aim[2]) = (0.0, 0.0);
+                }
+            }
+            if self.needs.drives {
+                let known = self.drives.is_some();
+                let busy = self.drives.get_or_insert_with(Drives::default).look().busy;
+                if known {
+                    now.past[3].push(busy);
+                }
+            }
+            if self.needs.batteries && self.powered.is_none_or(|powered| at - powered >= MINUTE) {
+                (self.powered, now.batteries) = (Some(at), batteries());
+            }
+            if let Some(wake) = self.wake.as_ref().filter(|_| !self.places.is_empty()) {
+                now.weather.want(&self.places, wake);
             }
             if self.needs.net {
                 self.traffic(now, at);
@@ -114,8 +174,8 @@ impl Sources {
         if let Some((old_down, old_up, before)) = self.net.replace((down, up, at)) {
             let seconds = (at - before).as_secs_f32().max(0.1);
             let speed = |new: u64, old: u64| new.saturating_sub(old) as f32 / seconds;
-            now.net.push((speed(down, old_down), speed(up, old_up)));
-            now.net.drain(..now.net.len().saturating_sub(PAST));
+            now.net[0].push(speed(down, old_down));
+            now.net[1].push(speed(up, old_up));
         }
     }
 }
@@ -352,8 +412,8 @@ mod tests {
         sources.set(Needs { net: true, ..Needs::default() }, &mut now);
         sources.refresh(&mut now, true);
         assert!(sources.net.is_some() && sources.loads.is_none() && sources.songs.is_none());
-        now.net.push((1.0, 1.0));
+        now.net[0].push(1.0);
         sources.set(Needs::default(), &mut now);
-        assert!(sources.net.is_none() && now.net.is_empty());
+        assert!(sources.net.is_none() && now.net[0].count() == 0);
     }
 }

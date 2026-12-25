@@ -5,9 +5,13 @@
 //! its own that sleeps until something is to be seen that was not there before.
 
 mod draw;
+mod ground;
+mod life;
 mod stage;
 
-pub use draw::{draw, name, size, uses_text, KINDS};
+pub use draw::{draw, family, format, formats, name, size, size_of, Family, Look, GAP, KINDS, UNIT};
+pub use ground::{Ground, Grounds};
+pub use life::Life;
 pub use lite_draw::Canvas;
-pub use lite_sources::{Cover, Now, Song, Time};
-pub use stage::{Plan, Pose, Stage};
+pub use lite_sources::{weather, zones, Cover, Now, Song, Time};
+pub use stage::{place, Common, Plan, Pose, Stage};

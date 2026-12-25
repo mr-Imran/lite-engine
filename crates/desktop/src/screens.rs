@@ -24,6 +24,13 @@ pub struct Screen {
     pub scale: f32,
 }
 
+impl Screen {
+    /// Its width and height in pixels.
+    pub fn shape(&self) -> (u32, u32) {
+        ((self.area.right - self.area.left).max(1) as u32, (self.area.bottom - self.area.top).max(1) as u32)
+    }
+}
+
 fn text(letters: &[u16]) -> String {
     let end = letters.iter().position(|letter| *letter == 0).unwrap_or(letters.len());
     String::from_utf16_lossy(&letters[..end])

@@ -1,10 +1,11 @@
 //! What is on the panel, and how it moves. Nothing here knows about windows, so it can be tried out
 //! without one.
 
-use crate::feed::{Known, Ring, PAST};
+use crate::feed::Known;
 use crate::readout;
 use lite_access::{Node, Role};
 use lite_draw::{left, middle, right, sign, Canvas, Graph, Point, Short, Spot, Type};
+use lite_sources::{Ring, PAST};
 use lite_sources::machine::{Facts, Place};
 use lite_style::frames::Watch;
 use lite_style::motion::*;

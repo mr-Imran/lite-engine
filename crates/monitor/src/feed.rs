@@ -2,52 +2,9 @@
 //! taken from memory while it goes on.
 
 use lite_sources::machine::{Drives, Heat};
-use lite_sources::{octets, Loads};
+use lite_sources::{octets, Loads, Ring};
 use lite_style::tokens::{Level, Metric};
 use std::time::Instant;
-
-/// So many seconds are kept: a minute, and what a graph needs outside of its edges.
-pub const PAST: usize = 64;
-
-/// The last values, the oldest is forgotten first.
-#[derive(Clone, Copy, Debug)]
-pub struct Ring {
-    values: [f32; PAST],
-    next: usize,
-    count: usize,
-}
-
-impl Default for Ring {
-    fn default() -> Self {
-        Self { values: [0.0; PAST], next: 0, count: 0 }
-    }
-}
-
-impl Ring {
-    pub fn push(&mut self, value: f32) {
-        self.values[self.next] = value;
-        self.next = (self.next + 1) % PAST;
-        self.count = (self.count + 1).min(PAST);
-    }
-
-    /// How many of them were measured.
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    pub fn last(&self) -> f32 {
-        if self.count == 0 { 0.0 } else { self.values[(self.next + PAST - 1) % PAST] }
-    }
-
-    /// From the oldest to the newest. What was not measured yet is 0.
-    pub fn iter(&self) -> impl Iterator<Item = f32> + '_ {
-        (0..PAST).map(|index| self.values[(self.next + index) % PAST])
-    }
-
-    pub fn top(&self) -> f32 {
-        self.values.iter().copied().fold(0.0, f32::max)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Known {
@@ -78,32 +35,6 @@ impl Known {
             Metric::Network => &self.down,
             Metric::Heat => &self.heat,
         }
-    }
-}
-
-/// Where a value becomes a warning, and where it is critical. The network has no such values, and a
-/// graphics chip is meant to be busy.
-fn limits(metric: Metric) -> Option<(f32, f32)> {
-    match metric {
-        Metric::Processor | Metric::Memory => Some((85.0, 95.0)),
-        Metric::Disk => Some((90.0, 98.0)),
-        Metric::Heat => Some((80.0, 90.0)),
-        Metric::Graphics | Metric::Network => None,
-    }
-}
-
-/// It has to fall this far below a limit again before the warning ends. Otherwise it would flicker.
-const BACK: f32 = 4.0;
-
-pub fn level(metric: Metric, value: f32, before: Level) -> Level {
-    let Some((warning, critical)) = limits(metric) else {
-        return Level::Fine;
-    };
-    let from = |limit: f32, own: Level| if before >= own { limit - BACK } else { limit };
-    match value {
-        _ if value >= from(critical, Level::Critical) => Level::Critical,
-        _ if value >= from(warning, Level::Warning) => Level::Warning,
-        _ => Level::Fine,
     }
 }
 
@@ -174,10 +105,10 @@ impl Feed {
         known.has_heat = heat.is_some();
         let before = known.levels;
         known.levels = Levels {
-            processor: level(Metric::Processor, processor, before.processor),
-            memory: level(Metric::Memory, memory, before.memory),
-            disk: level(Metric::Disk, work.busy, before.disk),
-            heat: level(Metric::Heat, heat.unwrap_or(0.0), before.heat),
+            processor: Level::of(Metric::Processor, processor, before.processor),
+            memory: Level::of(Metric::Memory, memory, before.memory),
+            disk: Level::of(Metric::Disk, work.busy, before.disk),
+            heat: Level::of(Metric::Heat, heat.unwrap_or(0.0), before.heat),
         };
         known.number += 1;
         known.at = Some(at);
@@ -187,29 +118,6 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_oldest_values_are_forgotten_first() {
-        let mut ring = Ring::default();
-        assert_eq!(ring.last(), 0.0);
-        (1..=PAST + 3).for_each(|value| ring.push(value as f32));
-        let all: Vec<f32> = ring.iter().collect();
-        assert_eq!((all.len(), all[0], all[PAST - 1]), (PAST, 4.0, (PAST + 3) as f32));
-        assert_eq!((ring.last(), ring.top()), ((PAST + 3) as f32, (PAST + 3) as f32));
-    }
-
-    #[test]
-    fn a_warning_does_not_flicker() {
-        let mut now = Level::Fine;
-        let mut seen = Vec::new();
-        for value in [80.0, 86.0, 84.0, 86.0, 82.0, 80.0, 84.0, 96.0, 92.0, 90.0, 10.0] {
-            now = level(Metric::Processor, value, now);
-            seen.push(now);
-        }
-        use Level::{Critical, Fine, Warning};
-        assert_eq!(seen, [Fine, Warning, Warning, Warning, Warning, Fine, Fine, Critical, Critical, Warning, Fine]);
-        assert_eq!(level(Metric::Graphics, 100.0, Fine), Fine, "a busy graphics chip is nothing to worry about");
-    }
 
     #[test]
     fn the_first_look_has_a_value_for_everything() {
