@@ -4,7 +4,7 @@ resolver = "2"
 members = ["crates/access", "crates/core", "crates/player", "crates/desktop", "crates/service", "crates/ui", "crates/app", "crates/bar", "crates/scenes", "crates/widgets", "crates/net", "crates/sources", "crates/draw", "crates/monitor", "crates/style", "crates/setup"]
 
 [workspace.package]
-version = "4.1.0"
+version = "4.1.1"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-2.0-or-later"

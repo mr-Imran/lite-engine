@@ -597,7 +597,8 @@ impl<'a> Ui<'a> {
         let most = (high - area.h).max(0.0);
         let bar = Area::new(area.right() - 10.0, area.y + 2.0, 8.0, area.h - 4.0);
         let size = (area.h / high.max(1.0) * bar.h).clamp(28.0, bar.h);
-        let mut to = self.memory.scrolled[&id].to;
+        // What was drawn inside may have sent it back to the top, and then nothing is known about it.
+        let mut to = self.memory.scrolled.get(&id).map_or(0.0, |was| was.to);
         let mut pulled = pull;
         if most > 0.0 {
             if on {
@@ -953,6 +954,28 @@ mod tests {
             write(&mut letters, &mut edited, &input, &board);
         }
         (letters.into_iter().collect(), edited.caret)
+    }
+
+    #[test]
+    fn what_is_drawn_may_send_its_page_back_to_the_top() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP};
+        let window = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 200, 100, None, None, None, None) }.unwrap();
+        let mut paint = Paint::new(window, (200, 100), 1.0, 0).unwrap();
+        let (colours, mut memory, input) = (Colours::new(&lite_core::settings::Look::default()), Memory::default(), Input::default());
+        let page = id("page");
+        memory.scrolled.entry(page).or_default().to = 300.0;
+        paint.begin(colours.back);
+        let mut ui = Ui::new(&mut paint, &colours, &mut memory, &input);
+        // This is what happens when a widget is added.
+        ui.scroll(page, &Area::new(0.0, 0.0, 200.0, 100.0), |ui, _| {
+            ui.memory.scroll_up(page);
+            900.0
+        });
+        assert_eq!(ui.memory.scrolled[&page].to, 0.0);
+        let _ = paint.end(false);
+        drop(paint);
+        unsafe { DestroyWindow(window) }.unwrap();
     }
 
     #[test]
