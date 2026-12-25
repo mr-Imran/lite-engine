@@ -3,6 +3,7 @@
 
 use crate::feed::{Known, Ring, PAST};
 use crate::readout;
+use lite_access::{Node, Role};
 use lite_draw::{left, middle, right, sign, Canvas, Graph, Point, Short, Spot, Type};
 use lite_sources::machine::{Facts, Place};
 use lite_style::frames::Watch;
@@ -329,6 +330,60 @@ impl Page {
 
     pub fn focused(&self) -> Option<&Control> {
         self.controls().find(|control| Some(control.own) == self.focus)
+    }
+
+    /// What the panel shows, in words, for those who cannot see it.
+    pub fn nodes(&self, known: &Known, scale: f32, corner: Point) -> Vec<Node> {
+        let percent = |ring: &Ring| format!("{:.0} percent", ring.last());
+        let speed = |ring: &Ring| {
+            let (value, unit) = Short::bytes(f64::from(ring.last()));
+            format!("{} {unit} per second", &*value)
+        };
+        let controls = self.controls().map(|control| {
+            let (x, y, w, h) = control.area;
+            let value = match control.act {
+                _ if control.is_tab => String::new(),
+                Act::Go(Tab::Processor) => percent(&known.processor),
+                Act::Go(Tab::Memory) => percent(&known.memory),
+                Act::Go(Tab::Graphics) => percent(&known.graphics),
+                Act::Go(Tab::Disk) => format!("Read {}, write {}", speed(&known.read), speed(&known.write)),
+                _ => String::new(),
+            };
+            Node {
+                id: control.own as i32 + 1,
+                area: [(corner.0 + x) * scale, (corner.1 + y) * scale, w * scale, h * scale],
+                role: if control.is_tab { Role::Tab } else { Role::Button },
+                name: control.name.into(),
+                value,
+                chosen: control.is_tab && control.act == Act::Go(self.tab),
+                focus: self.focus == Some(control.own),
+            }
+        });
+        let mut nodes: Vec<Node> = controls.collect();
+        let mut text = |name: &str, value: String| {
+            let id = 100 + nodes.len() as i32;
+            let area = [(corner.0 + space::M) * scale, (corner.1 + TOP) * scale, INNER * scale, (HIGH - TOP - space::M) * scale];
+            nodes.push(Node { id, area, role: Role::Text, name: format!("{name}: {value}"), value, chosen: false, focus: false });
+        };
+        match self.tab {
+            Tab::Summary => text("Network", format!("Download {}, upload {}", speed(&known.down), speed(&known.up))),
+            Tab::Processor => text("Processor", percent(&known.processor)),
+            Tab::Memory => text("Memory in use", percent(&known.memory)),
+            Tab::Disk => text("Busiest drive", percent(&known.disk)),
+            Tab::Graphics => text("Graphics", percent(&known.graphics)),
+            Tab::Heat if known.has_heat => text("Warmest chip", readout::heat(known.heat.last(), self.fahrenheit).to_string()),
+            Tab::Heat => text("Temperature", "not known".into()),
+        }
+        nodes
+    }
+
+    /// Somebody uses a control from outside.
+    pub fn by_id(&self, id: i32) -> Option<&Control> {
+        self.controls().find(|control| control.own as i32 + 1 == id)
+    }
+
+    pub fn focus_on(&mut self, id: i32) {
+        (self.focus, self.by_key) = (self.by_id(id).map(|control| control.own), true);
     }
 
     /// The facts are there for the first time.
@@ -882,7 +937,7 @@ mod tests {
         let mut page = page();
         let mut known = Known { number: 1, at: Some(Instant::now()), ..Known::default() };
         let facts = lite_sources::machine::Survey::new().facts;
-        let mut frame = |page: &mut Page, known: &Known| {
+        let frame = |page: &mut Page, known: &Known| {
             page.line.frame(1.0 / 60.0);
             let before = TAKEN.get();
             unsafe { to.BeginDraw() };

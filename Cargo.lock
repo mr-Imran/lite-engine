@@ -73,6 +73,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
+name = "lite-access"
+version = "4.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "lite-bar"
 version = "4.1.0"
 dependencies = [
@@ -127,6 +135,7 @@ dependencies = [
 name = "lite-monitor"
 version = "4.1.0"
 dependencies = [
+ "lite-access",
  "lite-bar",
  "lite-core",
  "lite-draw",

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 # By name: folders with brackets in their path would be taken for patterns.
-members = ["crates/core", "crates/player", "crates/desktop", "crates/service", "crates/ui", "crates/app", "crates/bar", "crates/scenes", "crates/widgets", "crates/net", "crates/sources", "crates/draw", "crates/monitor", "crates/style", "crates/setup"]
+members = ["crates/access", "crates/core", "crates/player", "crates/desktop", "crates/service", "crates/ui", "crates/app", "crates/bar", "crates/scenes", "crates/widgets", "crates/net", "crates/sources", "crates/draw", "crates/monitor", "crates/style", "crates/setup"]
 
 [workspace.package]
 version = "4.1.0"
@@ -12,6 +12,7 @@ authors = ["Imran <https://imrann.my.id>"]
 repository = "https://github.com/mr-Imran/lite-engine"
 
 [workspace.dependencies]
+lite-access = { path = "crates/access" }
 lite-bar = { path = "crates/bar" }
 lite-draw = { path = "crates/draw" }
 lite-core = { path = "crates/core" }

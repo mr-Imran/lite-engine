@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+lite-access.workspace = true
 lite-bar.workspace = true
 lite-core.workspace = true
 lite-draw.workspace = true

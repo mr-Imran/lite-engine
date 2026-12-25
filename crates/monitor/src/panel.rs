@@ -4,6 +4,7 @@
 use crate::feed::Known;
 use crate::page::{Act, Page, Tab, HIGH, WIDE};
 use crate::strip::{lock, tell_closed, Ask, Shared};
+use lite_access::{Access, Wish};
 use lite_bar::seat::Seat;
 use lite_bar::{is_windows_11, Edge};
 use lite_draw::{Canvas, Point};
@@ -38,6 +39,9 @@ pub(crate) const NEWS: u32 = WM_APP + 1;
 pub(crate) const CLOSE: u32 = WM_APP + 2;
 /// The facts are there, or have changed.
 const TOLD: u32 = WM_APP + 3;
+
+/// Somebody uses a control from outside, such as a screen reader.
+const WISH: u32 = WM_APP + 4;
 
 /// Room around the panel for its shadow, where Windows does not draw one.
 const AIR: f32 = 28.0;
@@ -134,6 +138,7 @@ struct Panel {
     /// The temperatures of the drives are wanted.
     warmth: Arc<AtomicBool>,
     shared: Arc<Shared>,
+    access: Access,
     presence: Presence,
     clock: Instant,
     scale: f32,
@@ -302,6 +307,10 @@ impl Panel {
         self.done = self.presence.is_gone(&self.page.line);
         let now = self.page.line.now();
         self.page.watch.frame(now, begun.elapsed().as_secs_f32());
+        // Not while things move, since nobody can read that fast.
+        if self.access.is_asked() && self.page.line.running() == 0 {
+            self.access.set(self.page.nodes(&self.known, self.scale, self.corner));
+        }
         Ok(())
     }
 
@@ -391,6 +400,23 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
         }),
         WM_KEYDOWN | WM_SYSKEYDOWN if (message == WM_KEYDOWN || w.0 as u16 == VK_F10.0) => with(|panel| panel.key(VIRTUAL_KEY(w.0 as u16))),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(Panel::system_changed),
+        WISH => with(|panel| {
+            panel.pass();
+            match (Wish::read(l), panel.page.by_id(w.0 as u32 as i32).map(|control| control.act)) {
+                (Wish::Press, Some(act)) => panel.act(act),
+                (Wish::Focus, Some(_)) => panel.page.focus_on(w.0 as u32 as i32),
+                _ => {}
+            }
+            panel.dirty = true;
+        }),
+        WM_GETOBJECT => {
+            let mut done = None;
+            with(|panel| {
+                done = panel.access.answer(w, l);
+                panel.dirty = true;
+            });
+            return done.unwrap_or_else(|| DefWindowProcW(window, message, w, l));
+        }
         WM_ERASEBKGND => return LRESULT(1),
         _ => return DefWindowProcW(window, message, w, l),
     }
@@ -483,6 +509,7 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
             facts: facts.clone(),
             warmth: warmth.clone(),
             shared: shared.clone(),
+            access: Access::new(window, WISH, "Computer load"),
             presence,
             clock: Instant::now(),
             scale: seat.scale,
