@@ -5,6 +5,8 @@
 use crate::area::Area;
 use crate::colours::{Colour, Colours};
 use crate::paint::{Font, Paint, Side};
+use lite_style::frames::Watch;
+use lite_style::motion::{Spring, Timeline, Tween, HOVER};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
@@ -106,7 +108,7 @@ struct Popup {
 
 #[derive(Default)]
 struct Scrolled {
-    now: f32,
+    way: Spring,
     to: f32,
     /// Where the bar was taken, if it is being pulled.
     pull: Option<f32>,
@@ -126,7 +128,10 @@ pub struct Memory {
     focus: Id,
     /// The keyboard was used last, so the focus is shown.
     keyboard: bool,
-    moving: HashMap<(Id, u8), f32>,
+    /// The time of the window, and what is on its way in it.
+    line: Timeline,
+    fading: HashMap<(Id, u8), Tween>,
+    going: HashMap<(Id, u8), Spring>,
     scrolled: HashMap<Id, Scrolled>,
     edited: HashMap<Id, Edited>,
     popup: Option<Popup>,
@@ -134,6 +139,9 @@ pub struct Memory {
     hovered: Option<(Id, Instant)>,
     order: Vec<Id>,
     before: Option<Instant>,
+    /// How long it has been painting, in real seconds, and what that has cost.
+    clock: f64,
+    watch: Watch,
     toast: Option<(String, Instant, bool)>,
     /// Where is written, for the windows of input methods.
     pub caret: Option<(f32, f32)>,
@@ -196,7 +204,6 @@ pub struct Ui<'a> {
     pub blocked: bool,
     tip: Option<(Area, String)>,
     clips: Vec<Area>,
-    seconds: f32,
     now: Instant,
 }
 
@@ -251,7 +258,13 @@ impl<'a> Ui<'a> {
     pub fn new(paint: &'a mut Paint, colours: &'a Colours, memory: &'a mut Memory, input: &'a Input) -> Self {
         let now = Instant::now();
         // After a pause nothing should jump.
-        let seconds = memory.before.replace(now).map_or(0.0, |before| (now - before).as_secs_f32()).min(0.034);
+        let seconds = memory.before.replace(now).map_or(0.0, |before| (now - before).as_secs_f64());
+        memory.clock += seconds;
+        let seconds = seconds.clamp(0.004, 0.034);
+        memory.line.slow ^= input.keys.contains(&Key::Function(11));
+        memory.watch.shown ^= input.keys.contains(&Key::Function(12));
+        memory.line.moves = colours.system.moves;
+        memory.line.frame(seconds);
         let mut again = false;
         let forward = !input.shift;
         if input.keys.contains(&Key::Tab) && !memory.order.is_empty() {
@@ -283,22 +296,30 @@ impl<'a> Ui<'a> {
             blocked,
             tip: None,
             clips,
-            seconds: seconds.max(0.004),
             now,
         }
     }
 
-    /// Goes towards `to` a little in every frame, which is what makes the window feel soft.
+    /// Fades to `to`: for how solid something is, and for colours.
     pub fn moving(&mut self, id: Id, what: u8, to: f32) -> f32 {
-        let now = self.memory.moving.entry((id, what)).or_insert(to);
-        let left = to - *now;
-        if left.abs() < 0.004 {
-            *now = to;
-        } else {
-            *now += left * (1.0 - (-self.seconds * 18.0).exp());
-            self.again = true;
-        }
-        *now
+        let Memory { fading, line, .. } = &mut *self.memory;
+        let fade = fading.entry((id, what)).or_insert(Tween::at(to));
+        fade.go(to, HOVER, line);
+        fade.get(line)
+    }
+
+    /// Is pulled to `to`: for what goes from one place to another.
+    pub fn glide(&mut self, id: Id, what: u8, to: f32) -> f32 {
+        let Memory { going, line, .. } = &mut *self.memory;
+        let way = going.entry((id, what)).or_insert(Spring::at(to));
+        way.go(to, line);
+        way.get(0.1, line)
+    }
+
+    /// Is there at once, because the mouse has it. From here it goes on with [`Ui::glide`].
+    pub fn hold(&mut self, id: Id, what: u8, at: f32) -> f32 {
+        self.memory.going.entry((id, what)).or_default().jump(at);
+        at
     }
 
     pub fn has(&self, key: Key) -> bool {
@@ -443,7 +464,7 @@ impl<'a> Ui<'a> {
         if touch.clicked {
             *on = !*on;
         }
-        let at = self.moving(id, 0, if *on { 1.0 } else { 0.0 });
+        let at = self.glide(id, 0, if *on { 20.0 } else { 0.0 }) / 20.0;
         let c = *self.colours;
         self.paint.fill(&place, 11.0, c.field.mix(c.text, 0.12).mix(c.accent, at));
         self.ring(&place, 11.0, &touch);
@@ -504,7 +525,7 @@ impl<'a> Ui<'a> {
         let c = *self.colours;
         self.paint.fill(area, CORNER + 2.0, c.field);
         let places: Vec<Area> = area.inside(3.0).columns(options.len(), 2.0).collect();
-        let x = self.moving(id, 0, places.get(chosen).map_or(0.0, |place| place.x - area.x));
+        let x = self.glide(id, 0, places.get(chosen).map_or(0.0, |place| place.x - area.x));
         if let Some(place) = places.get(chosen) {
             self.paint.fill(&Area { x: area.x + x, ..*place }, CORNER, if c.light { c.card } else { c.field.mix(c.text, 0.16) });
         }
@@ -543,7 +564,7 @@ impl<'a> Ui<'a> {
         if touch.clicked {
             let options = options.iter().map(|option| (*option).to_owned()).collect();
             self.memory.popup = Some(Popup { id, below: *area, options, chosen });
-            self.memory.moving.insert((id, 9), 0.0);
+            self.memory.fading.insert((id, 9), Tween::at(0.0));
         }
         self.memory.answer.take_if(|(whose, _)| *whose == id).map(|(_, index)| index)
     }
@@ -552,7 +573,7 @@ impl<'a> Ui<'a> {
     pub fn open_menu(&mut self, id: Id, below: Area, options: &[&str]) {
         let options = options.iter().map(|option| (*option).to_owned()).collect();
         self.memory.popup = Some(Popup { id, below, options, chosen: usize::MAX });
-        self.memory.moving.insert((id, 9), 0.0);
+        self.memory.fading.insert((id, 9), Tween::at(0.0));
         self.used = true;
     }
 
@@ -564,8 +585,9 @@ impl<'a> Ui<'a> {
     /// place for its content, moved by what is scrolled, and says how high the content is.
     pub fn scroll(&mut self, id: Id, area: &Area, inside: impl FnOnce(&mut Self, Area) -> f32) {
         let on = self.mouse_on(area);
-        let was = self.memory.scrolled.entry(id).or_default();
-        let (at, pull) = (was.now, was.pull);
+        let Memory { scrolled, line, .. } = &mut *self.memory;
+        let was = scrolled.entry(id).or_default();
+        let (at, pull) = (was.way.get(0.5, line), was.pull);
         let shown = self.seen(area);
         self.paint.clip(&shown);
         self.clips.push(shown);
@@ -611,10 +633,15 @@ impl<'a> Ui<'a> {
         }
         self.paint.unclip();
         to = to.clamp(0.0, most);
-        let left = to - at;
-        let now = if left.abs() < 0.5 || pulled.is_some() { to } else { at + left * (1.0 - (-self.seconds * 16.0).exp()) };
-        self.again |= now != at;
-        self.memory.scrolled.insert(id, Scrolled { now, to, pull: pulled });
+        let Memory { scrolled, line, .. } = &mut *self.memory;
+        let was = scrolled.entry(id).or_default();
+        if pulled.is_some() {
+            was.way.jump(to);
+        } else {
+            was.way.go(to, line);
+        }
+        self.again |= was.way.aim() != at;
+        (was.to, was.pull) = (to, pulled);
     }
 
     /// Scrolls so that a place inside of the content can be seen.
@@ -701,6 +728,7 @@ impl<'a> Ui<'a> {
     pub fn finish(&mut self) {
         self.blocked = false;
         self.popup();
+        self.again |= self.memory.line.running() > 0;
         if let Some((area, text)) = self.tip.take().filter(|_| self.memory.popup.is_none()) {
             let all = self.paint.area();
             let font = Font::SMALL.lines(4);
@@ -732,6 +760,23 @@ impl<'a> Ui<'a> {
                 self.again = true;
             }
         }
+        let Memory { watch, clock, .. } = &mut *self.memory;
+        watch.frame(*clock, self.now.elapsed().as_secs_f32());
+        if watch.shown {
+            self.overlay();
+        }
+    }
+
+    /// What it costs, for whoever works on it: F12 shows it, and F11 makes everything ten times slower.
+    fn overlay(&mut self) {
+        let Memory { watch, clock, line, .. } = &*self.memory;
+        let ((last, longest), frames, moving) = (watch.took(*clock), watch.in_last_second(*clock), line.running());
+        let slow = if line.slow { ", 10x slower" } else { "" };
+        let all = self.paint.area();
+        let place = Area::new(12.0, all.h - 36.0, 420.0, 24.0);
+        self.paint.fill(&place, 6.0, Colour::hex(0).at(0.82));
+        let text = format!("{last:.2} ms, {longest:.2} at most, {frames} frames/s, {moving} moving{slow}");
+        self.paint.text(&text, &Font::SMALL, &place.within(10.0, 0.0), Colour::hex(0xFF_FF_FF));
     }
 
     fn popup(&mut self) {

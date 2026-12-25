@@ -9,7 +9,7 @@ use crate::paint::Font;
 use crate::ui::{icon, id, Cursor, Kind, Role, Ui};
 use lite_bar::is_windows_11;
 use lite_bar::options::{WindowsOption, WindowsTaskbar};
-use lite_core::settings::{Arrangement, BarShape, BarStyle, Taskbar, Tint};
+use lite_core::settings::{Arrangement, BarShape, BarStyle, Readout, Taskbar, Tint};
 
 #[derive(Default)]
 pub struct TaskbarPage {
@@ -60,6 +60,28 @@ fn pieces(bar: &Taskbar) -> Vec<(f32, f32)> {
     }
 }
 
+/// The numbers on the taskbar, which open the panel.
+fn readout(ui: &mut Ui, place: &mut Area, readout: &mut Readout) {
+    let rows = if readout.active { 6.0 } else { 1.0 };
+    card(ui, place, "Computer load", "Small numbers beside the clock. A click on them opens a panel with graphs and details.", rows * ROW, |ui, mut area| {
+        let control = row(ui, &mut area, "Show it on the taskbar", "", 60.0);
+        ui.switch(id("readout on"), &control, "Show it on the taskbar", &mut readout.active);
+        if !readout.active {
+            return;
+        }
+        for (name, about, on) in [
+            ("Processor", "", &mut readout.processor),
+            ("Graphics", "", &mut readout.graphics),
+            ("Memory", "", &mut readout.memory),
+            ("Temperature", "Of the graphics chip. Windows tells that of the processor only to drivers.", &mut readout.heat),
+            ("Fahrenheit", "", &mut readout.fahrenheit),
+        ] {
+            let control = row(ui, &mut area, name, about, 60.0);
+            ui.switch(id("readout").of(name), &control, name, on);
+        }
+    });
+}
+
 impl TaskbarPage {
     pub fn opened(&mut self) {
         self.options = None;
@@ -71,6 +93,7 @@ impl TaskbarPage {
             let mut place = Area { x: content.x + (content.w - wide) / 2.0, w: wide, ..content };
             place.cut_top(22.0);
             let top = content.y;
+            readout(ui, &mut place, &mut shared.model.settings.readout);
             self.first(ui, &mut place, shared);
             let bar = &mut shared.model.settings.taskbar;
             if bar.active && !is_windows_11() {

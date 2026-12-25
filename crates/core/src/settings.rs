@@ -50,12 +50,18 @@ choice!(
 choice!(Tint { Theme, Accent, Own });
 choice!(WidgetKind {
     Clock,
+    Hands,
+    World,
     AuroraClock,
     OrbitClock,
     StarClock,
-    Calendar,
     Sky,
+    Today,
+    Calendar,
     Day,
+    Weather,
+    Batteries,
+    Meter,
     Liquid,
     Rings,
     Pulse,
@@ -63,16 +69,45 @@ choice!(WidgetKind {
     Spectrum,
     Playing,
     Note,
+    Tasks,
 });
 choice!(
-    /// What is behind a widget.
-    Card { Glass, Dark, Light, Nothing }
+    /// How much of the grid a widget takes: one field, two next to each other, two by two, or four by two.
+    Format { Small, Wide, Large, Huge }
 );
+choice!(
+    /// Light or dark widgets. By itself, they are what Windows is.
+    Shade { Auto, Light, Dark }
+);
+choice!(
+    /// What a meter shows.
+    Measure { Processor, Memory, Graphics, Disk }
+);
+choice!(
+    /// Where the colours of the window come from if none was chosen.
+    Follow { Windows, Wallpaper }
+);
+
+/// What is behind a widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Card {
+    /// The wallpaper, as if through frosted glass.
+    #[default]
+    Glass,
+    /// Older files say which of the two it was.
+    #[serde(alias = "dark", alias = "light")]
+    Solid,
+    Nothing,
+}
 
 group!(Look {
     theme: Theme = Theme::System,
-    /// Red, green and blue; `None` follows Windows.
+    /// Red, green and blue; `None` follows something else.
     accent: Option<[u8; 3]> = None,
+    follow: Follow = Follow::Windows,
+    /// The colour of the wallpaper as it was seen last, so that the window opens with it.
+    seen: Option<[u8; 3]> = None,
 });
 
 group!(
@@ -168,8 +203,26 @@ group!(
     }
 );
 
+/// Where the weather is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Town {
+    pub name: String,
+    pub latitude: f32,
+    pub longitude: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    pub text: String,
+    pub done: bool,
+}
+
 group!(Widget {
     kind: WidgetKind = WidgetKind::Clock,
+    /// `None` is the usual one of its kind.
+    format: Option<Format> = None,
     /// The lasting name of its screen. If that is not there, it is on the main one.
     screen: String = String::new(),
     /// Where its middle is, from 0 to 1 of the screen without the taskbar. So it is still in its place
@@ -178,20 +231,38 @@ group!(Widget {
     y: f32 = 0.3,
     /// In percent.
     size: u16 = 100,
-    card: Card = Card::Glass,
-    /// How solid the card is, in percent.
-    solid: u8 = 100,
-    /// `None` is what suits this kind.
+    /// `None` is what all others have.
+    card: Option<Card> = None,
     colour: Option<[u8; 3]> = None,
     twelve_hours: bool = false,
+    /// Over a note or a list.
+    title: String = String::new(),
     /// What a note says.
     text: String = String::new(),
+    tasks: Vec<Task> = Vec::new(),
+    /// By their English names.
+    cities: Vec<String> = Vec::new(),
+    town: Option<Town> = None,
+    fahrenheit: bool = false,
+    measure: Measure = Measure::Processor,
 });
+
+/// As many as fit on the largest one.
+pub const MOST_TASKS: usize = 8;
+pub const MOST_CITIES: usize = 4;
 
 group!(Widgets {
     active: bool = false,
     /// Without it they stand still, and need next to nothing.
     moving: bool = true,
+    /// They are drawn to a grid when they are put somewhere.
+    grid: bool = true,
+    card: Card = Card::Glass,
+    /// How much of the colour of the glass there is, in percent.
+    solid: u8 = 55,
+    shade: Shade = Shade::Auto,
+    /// `None` is the colour that the window has, so that of Windows or of the wallpaper.
+    colour: Option<[u8; 3]> = None,
     items: Vec<Widget> = Vec::new(),
 });
 
@@ -232,6 +303,18 @@ impl Default for Updates {
     }
 }
 
+group!(
+    /// The small numbers on the taskbar, and the panel that opens from them.
+    Readout {
+        active: bool = false,
+        processor: bool = true,
+        graphics: bool = true,
+        memory: bool = true,
+        heat: bool = true,
+        fahrenheit: bool = false,
+    }
+);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub look: Look,
@@ -241,6 +324,7 @@ pub struct Settings {
     pub rotation: Rotation,
     pub day_night: DayNight,
     pub taskbar: Taskbar,
+    pub readout: Readout,
     pub scenes: Scenes,
     pub widgets: Widgets,
     pub updates: Updates,
@@ -258,6 +342,7 @@ impl Settings {
             rotation: from.take("rotation"),
             day_night: from.take("day-night"),
             taskbar: from.take("taskbar"),
+            readout: from.take("readout"),
             scenes: from.take("scenes"),
             widgets: from.take("widgets"),
             updates: from.take("updates"),
@@ -274,6 +359,7 @@ impl Settings {
         to.put("rotation", &self.rotation);
         to.put("day-night", &self.day_night);
         to.put("taskbar", &self.taskbar);
+        to.put("readout", &self.readout);
         to.put("scenes", &self.scenes);
         to.put("widgets", &self.widgets);
         to.put("updates", &self.updates);
@@ -291,8 +377,12 @@ impl Settings {
             let place = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.5 };
             (widget.x, widget.y) = (place(widget.x), place(widget.y));
             widget.size = widget.size.clamp(50, 250);
-            widget.solid = widget.solid.min(100);
+            widget.tasks.truncate(MOST_TASKS);
+            widget.cities.truncate(MOST_CITIES);
+            let town = |town: &Town| (-90.0..=90.0).contains(&town.latitude) && (-180.0..=180.0).contains(&town.longitude);
+            widget.town = widget.town.take().filter(town);
         }
+        self.widgets.solid = self.widgets.solid.min(100);
         let play = &mut self.playback;
         play.speed = play.speed.clamp(10, 400);
         play.volume = play.volume.min(100);
@@ -365,6 +455,24 @@ mod tests {
         let play = &settings.playback;
         assert_eq!((play.speed, play.frame_limit, play.volume), (400, 5, 100));
         assert_eq!(settings.pause.programs, ["game.exe"]);
+    }
+
+    #[test]
+    fn widgets_of_the_first_version_are_still_understood() {
+        let (settings, lost) = read(
+            r#"{"widgets":{"active":true,"items":[{"kind":"aurora-clock","x":0.5,"size":150,"card":"dark","solid":80},{"kind":"note","card":"nothing","text":"Hi"}]}}"#,
+        );
+        let [clock, note] = settings.widgets.items.as_slice() else { panic!("both are there") };
+        assert!(lost.is_empty() && clock.format.is_none() && clock.size == 150);
+        assert_eq!((clock.card, note.card, note.text.as_str()), (Some(Card::Solid), Some(Card::Nothing), "Hi"));
+    }
+
+    #[test]
+    fn a_town_has_to_be_on_the_earth() {
+        let town = |latitude| Widget { town: Some(Town { latitude, ..Town::default() }), ..Widget::default() };
+        let mut settings = Settings { widgets: Widgets { items: vec![town(23.8), town(200.0), town(f32::NAN)], ..Widgets::default() }, ..Settings::default() };
+        settings.tidy();
+        assert_eq!(settings.widgets.items.iter().map(|widget| widget.town.is_some()).collect::<Vec<_>>(), [true, false, false]);
     }
 
     #[test]

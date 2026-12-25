@@ -11,6 +11,12 @@ repository.workspace = true
 [dependencies]
 lite-core.workspace = true
 lite-desktop.workspace = true
+lite-draw.workspace = true
+lite-net.workspace = true
+lite-sources.workspace = true
+lite-style.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 windows-core.workspace = true
 windows-numerics = "0.3"
 
@@ -21,12 +27,14 @@ features = [
   "Media_Control",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_DirectComposition",
   "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
@@ -36,12 +44,15 @@ features = [
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_LibraryLoader",
   "Win32_System_Performance",
+  "Win32_System_Power",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_System_Time",
   "Win32_System_Variant",
   "Win32_System_WinRT",
   "Win32_UI_WindowsAndMessaging",

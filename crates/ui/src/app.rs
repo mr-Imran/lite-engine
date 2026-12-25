@@ -14,12 +14,19 @@ use crate::ui::{icon, id, Cursor, Id, Key, Kind, Role, Ui};
 use crate::updates::{Stage, Updates};
 use crate::window::{self, Content, Shape, CAPTION, OWN, TITLE};
 use lite_core::home::Home;
+use lite_core::settings::Follow;
+use lite_desktop::small::of_windows;
 use lite_desktop::talk::Word;
+use lite_style::system::System;
+use lite_widgets::{Ground, Grounds};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 
 const CLASS: PCWSTR = w!("LiteEngineWindow");
 const THUMBS: u32 = OWN;
@@ -61,9 +68,60 @@ pub struct Shared {
     /// For messages of helpers.
     pub window: isize,
     wanted: Vec<(PathBuf, u32)>,
+    grounds: Arc<Mutex<HashMap<GroundKey, Option<Ground>>>>,
 }
 
+/// A picture, the shape of the screen, and whether the glass is light.
+type GroundKey = (PathBuf, (u32, u32), bool);
+
 impl Shared {
+    /// What a screen shows, as a picture.
+    pub fn wallpaper(&self, screen: &str) -> Option<PathBuf> {
+        let wallpaper = &self.model.settings.wallpaper;
+        let item = wallpaper.on(screen).item.filter(|_| wallpaper.running);
+        item.and_then(|id| Some(self.model.library.find(&id)?.picture().to_owned())).or_else(of_windows)
+    }
+
+    /// For a thread that has found something out: it makes the window look at it.
+    pub fn waker(&self) -> impl Fn() + Send + 'static {
+        let window = self.window;
+        move || _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), THUMBS, WPARAM(0), LPARAM(0)) }
+    }
+
+    /// Remembers the colour of the wallpaper, if the window is to have it.
+    fn see(&mut self) {
+        let look = &self.model.settings.look;
+        if look.follow != Follow::Wallpaper || look.accent.is_some() {
+            return;
+        }
+        let Some(screen) = self.model.screens.iter().find(|screen| screen.main) else {
+            return;
+        };
+        let shape = screen.shape();
+        // The colour is the same for light and dark glass.
+        if let Some(ground) = self.wallpaper(&screen.name).and_then(|file| self.ground(&file, shape, System::now().light)) {
+            self.model.settings.look.seen = ground.colour;
+        }
+    }
+
+    /// The soft wallpaper that is behind the widgets. It is made by a thread, and the window hears of it.
+    pub fn ground(&self, file: &Path, shape: (u32, u32), light: bool) -> Option<Ground> {
+        let key = (file.to_owned(), shape, light);
+        let mut known = self.grounds.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ground) = known.get(&key) {
+            return ground.clone();
+        }
+        known.insert(key.clone(), None);
+        let (all, wake) = (self.grounds.clone(), self.waker());
+        let _ = std::thread::Builder::new().name("ground".into()).spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let ground = Grounds::default().of(&key.0, key.1, key.2);
+            all.lock().unwrap_or_else(PoisonError::into_inner).insert(key, ground);
+            wake();
+        });
+        None
+    }
+
     /// Draws the small picture of a file, or something in its place until it is there.
     pub fn picture(&mut self, ui: &mut Ui, file: &Path, area: &Area, radius: f32, sign: &str, zoom: f32) {
         let wide = if area.w > 340.0 { 640 } else { 384 };
@@ -120,7 +178,7 @@ impl App {
         let mut app = Self {
             news,
             colours: Colours::new(&model.settings.look),
-            shared: Shared { model, thumbs, updates, later: Vec::new(), window: window.0 as isize, wanted: Vec::new() },
+            shared: Shared { model, thumbs, updates, later: Vec::new(), window: window.0 as isize, wanted: Vec::new(), grounds: Arc::default() },
             page: Page::Library,
             library: LibraryPage::default(),
             workshop: WorkshopPage::default(),
@@ -205,6 +263,8 @@ impl Content for App {
     }
 
     fn colours_changed(&mut self) {
+        // Windows says the same when it has another wallpaper.
+        self.shared.grounds.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.colours = Colours::new(&self.shared.model.settings.look);
     }
 
@@ -215,6 +275,7 @@ impl Content for App {
             ui.memory.toast(news, true);
         }
         self.shared.thumbs.collect();
+        self.shared.see();
         match self.page {
             Page::Library => self.library.draw(ui, rest, &mut self.shared),
             Page::Workshop => self.workshop.draw(ui, rest, &mut self.shared),

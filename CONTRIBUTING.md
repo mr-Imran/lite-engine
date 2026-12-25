@@ -19,6 +19,9 @@ Both run for every pull request as well. Tests that need a real taskbar are mark
 | --- | --- |
 | `LITE_ENGINE_HOME` | Another folder for settings and library. |
 | `LITE_ENGINE_DESKTOP` | The class of a window that stands in for the desktop. The taskbar is left alone then. |
+| `LITE_ENGINE_TASKBAR` | The class of a window that stands in for the taskbar. |
+| `LITE_ENGINE_LOOK` | Words that say how Windows seems to be set: `dark`, `light`, `still`, `solid`. |
+| `LITE_ENGINE_SCALE` | Another scaling for numbers and panel, such as `1.5`. Only together with a stand-in. |
 | `LITE_ENGINE_SCENES` | Where the programs for scenes are; otherwise `engine` next to `LiteEngine.exe`. |
 | `LITE_ENGINE_SETUP_TRY` | A folder for everything the setup would put into Start, desktop and registry. |
 | `LITE_ENGINE_VIDEOS` | A folder with videos that a test of the player decodes from start to end. |

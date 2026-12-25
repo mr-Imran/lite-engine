@@ -1,5 +1,27 @@
 # What is new
 
+## 4.1.0
+
+**New**
+- The load of the computer as small numbers on the taskbar, and a panel with graphs and details.
+- Widgets in one new look: up to four sizes on a grid, glass in the colours of the wallpaper, dark or
+  light. New are weather, batteries, world clock, dial, date, meters for one thing, and tasks.
+- One set of colours, sizes and movements for everything. Movements can be interrupted, and go away if
+  Windows has its animations off.
+- The accent colour can come from the wallpaper.
+- F12 shows what drawing costs, F11 makes all movements ten times slower. In the window and the panel.
+
+**Better**
+- Wallpapers and widgets are never asked about the mouse. Where no icons were above them, Windows could
+  ask in circles, which cost half a core.
+- Most moving widgets need about half as much of the processor as before. The one for the network needs
+  more than before (1.7 % of a core instead of 0.3 %), since its graph moves without steps now.
+- A very dark accent colour is lightened in dark windows, so that it can be seen.
+
+**Not tested yet**
+- Windows 11, and the numbers and the panel on a real taskbar. So far they ran on one made for tests.
+- Computers with a battery, and Bluetooth devices that report their charge.
+
 ## 4.0.0
 
 A new program from the ground up, in ten small parts instead of one large one.

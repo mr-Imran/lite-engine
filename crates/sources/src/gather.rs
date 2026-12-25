@@ -1,7 +1,9 @@
 //! Finds out what the widgets show. Only what is really on the desktop is asked for.
 
-use crate::draw::Needs;
-use crate::now::{Cover, Now, Song, Time, PAST};
+use crate::machine::Drives;
+use crate::now::{Cover, Now, Song, Time};
+use crate::power::batteries;
+use crate::weather::Place;
 use crate::sound::Ear;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,19 +23,51 @@ use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GlobalM
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 
+/// What somebody wants to know besides the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    pub loads: bool,
+    pub net: bool,
+    pub sound: bool,
+    pub song: bool,
+    pub drives: bool,
+    pub batteries: bool,
+}
+
+impl Needs {
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            loads: self.loads || other.loads,
+            net: self.net || other.net,
+            sound: self.sound || other.sound,
+            song: self.song || other.song,
+            drives: self.drives || other.drives,
+            batteries: self.batteries || other.batteries,
+        }
+    }
+}
+
 const SECOND: Duration = Duration::from_millis(990);
+const SOON: Duration = Duration::from_millis(300);
+/// Batteries do not change fast.
+const MINUTE: Duration = Duration::from_secs(60);
 
 fn number(time: FILETIME) -> u64 {
     u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
 }
 
 #[derive(Default)]
-pub(crate) struct Sources {
+pub struct Sources {
     needs: Needs,
     ear: Ear,
     loads: Option<Loads>,
     net: Option<(u64, u64, Instant)>,
     songs: Option<Songs>,
+    drives: Option<Drives>,
+    powered: Option<Instant>,
+    /// Where somebody wants to know the weather, and who is told that there is an answer.
+    places: Vec<Place>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The loads as they were asked for; what is shown follows them softly.
     aim: [f32; 3],
     before: Option<Instant>,
@@ -41,7 +75,7 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn set(&mut self, needs: Needs, now: &mut Now) {
+    pub fn set(&mut self, needs: Needs, now: &mut Now) {
         if needs == self.needs {
             return;
         }
@@ -55,19 +89,31 @@ impl Sources {
         }
         if !needs.net {
             self.net = None;
-            now.net.clear();
+            now.net = Default::default();
         }
+        if !needs.drives {
+            self.drives = None;
+        }
+        if !needs.loads && !needs.drives {
+            now.past = Default::default();
+        }
+        self.powered = None;
         if !needs.song {
             (self.songs, now.song) = (None, Song::default());
         }
     }
 
-    pub(crate) fn is_silent(&self) -> bool {
+    /// `wake` is called from another thread when the weather has changed.
+    pub fn set_places(&mut self, places: Vec<Place>, wake: Arc<dyn Fn() + Send + Sync>) {
+        (self.places, self.wake) = (places, Some(wake));
+    }
+
+    pub fn is_silent(&self) -> bool {
         self.ear.is_silent()
     }
 
     /// `hears` is false if nobody sees what would be heard.
-    pub(crate) fn refresh(&mut self, now: &mut Now, hears: bool) {
+    pub fn refresh(&mut self, now: &mut Now, hears: bool) {
         let at = Instant::now();
         let past = self.before.replace(at).map_or(Duration::ZERO, |before| at - before);
         now.time = Time::here();
@@ -79,9 +125,31 @@ impl Sources {
             now.song.at += past.as_secs_f64();
         }
         if self.second.is_none_or(|second| at - second >= SECOND) {
-            self.second = Some(at);
+            // What is asked for the first time has nothing yet to be compared with, so the next time is soon.
+            let new = self.needs.loads && self.loads.is_none() || self.needs.drives && self.drives.is_none() || self.needs.net && self.net.is_none();
+            self.second = if new { at.checked_sub(SECOND - SOON) } else { Some(at) };
+            (now.number, now.at) = (now.number + 1, Some(at));
             if self.needs.loads {
+                let known = self.loads.is_some();
                 self.aim = self.loads.get_or_insert_with(Loads::new).look();
+                if known {
+                    now.past.iter_mut().zip(self.aim).for_each(|(ring, load)| ring.push(load));
+                } else {
+                    (self.aim[0], self.aim[2]) = (0.0, 0.0);
+                }
+            }
+            if self.needs.drives {
+                let known = self.drives.is_some();
+                let busy = self.drives.get_or_insert_with(Drives::default).look().busy;
+                if known {
+                    now.past[3].push(busy);
+                }
+            }
+            if self.needs.batteries && self.powered.is_none_or(|powered| at - powered >= MINUTE) {
+                (self.powered, now.batteries) = (Some(at), batteries());
+            }
+            if let Some(wake) = self.wake.as_ref().filter(|_| !self.places.is_empty()) {
+                now.weather.want(&self.places, wake);
             }
             if self.needs.net {
                 self.traffic(now, at);
@@ -106,14 +174,14 @@ impl Sources {
         if let Some((old_down, old_up, before)) = self.net.replace((down, up, at)) {
             let seconds = (at - before).as_secs_f32().max(0.1);
             let speed = |new: u64, old: u64| new.saturating_sub(old) as f32 / seconds;
-            now.net.push((speed(down, old_down), speed(up, old_up)));
-            now.net.drain(..now.net.len().saturating_sub(PAST));
+            now.net[0].push(speed(down, old_down));
+            now.net[1].push(speed(up, old_up));
         }
     }
 }
 
 /// What all network cards have received and sent since Windows was started.
-fn octets() -> Option<(u64, u64)> {
+pub fn octets() -> Option<(u64, u64)> {
     unsafe {
         let mut table = std::ptr::null_mut();
         GetIfTable2(&mut table).ok().ok()?;
@@ -126,15 +194,22 @@ fn octets() -> Option<(u64, u64)> {
     }
 }
 
-struct Loads {
+/// How busy the processor, the memory and the graphics chip are.
+pub struct Loads {
     idle: u64,
     all: u64,
     cpu: f32,
     chip: Option<Chip>,
 }
 
+impl Default for Loads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Loads {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut loads = Self { idle: 0, all: 0, cpu: 0.0, chip: Chip::new().ok() };
         loads.processor();
         loads
@@ -152,7 +227,8 @@ impl Loads {
         }
     }
 
-    fn look(&mut self) -> [f32; 3] {
+    /// In percent.
+    pub fn look(&mut self) -> [f32; 3] {
         self.processor();
         let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         let _ = unsafe { GlobalMemoryStatusEx(&mut memory) };
@@ -167,6 +243,8 @@ struct Chip {
     load: f32,
     /// Asking is the most expensive thing here, so it is done every second time.
     skip: bool,
+    /// Windows also counts what the processor draws, as if it was a chip.
+    imitations: Vec<String>,
     space: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
 }
 
@@ -176,7 +254,7 @@ impl Chip {
         unsafe {
             let mut query = PDH_HQUERY::default();
             check(PdhOpenQueryW(None, 0, &mut query))?;
-            let mut chip = Self { query, counter: PDH_HCOUNTER::default(), load: 0.0, skip: false, space: Vec::new() };
+            let mut chip = Self { query, counter: PDH_HCOUNTER::default(), load: 0.0, skip: false, imitations: crate::machine::imitations(), space: Vec::new() };
             check(PdhAddEnglishCounterW(query, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut chip.counter))?;
             check(PdhCollectQueryData(query))?;
             Ok(chip)
@@ -206,7 +284,9 @@ impl Chip {
                     // Such as pid_4_luid_0x0_0xC1A2_phys_0_eng_3_engtype_3D: all programs together.
                     let name = item.szName.to_string().unwrap_or_default();
                     let part = name.find("luid").map_or(name.as_str(), |start| &name[start..]);
-                    *parts.entry(part.to_owned()).or_default() += value;
+                    if !self.imitations.iter().any(|imitation| part.starts_with(imitation.as_str())) {
+                        *parts.entry(part.to_owned()).or_default() += value;
+                    }
                 }
             }
             self.load = parts.into_values().fold(0.0, f64::max) as f32;
@@ -332,8 +412,8 @@ mod tests {
         sources.set(Needs { net: true, ..Needs::default() }, &mut now);
         sources.refresh(&mut now, true);
         assert!(sources.net.is_some() && sources.loads.is_none() && sources.songs.is_none());
-        now.net.push((1.0, 1.0));
+        now.net[0].push(1.0);
         sources.set(Needs::default(), &mut now);
-        assert!(sources.net.is_none() && now.net.is_empty());
+        assert!(sources.net.is_none() && now.net[0].count() == 0);
     }
 }

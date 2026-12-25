@@ -22,6 +22,7 @@ pub(crate) struct Menu(HWND);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
     Open,
+    Load,
     Next,
     Back,
     Pause,
@@ -78,13 +79,14 @@ impl Tray {
 }
 
 impl Menu {
-    pub(crate) fn menu(&self, at: POINT, doing: Doing, turns: bool) -> Option<Choice> {
-        self.ask(at, doing, turns).ok().flatten()
+    pub(crate) fn menu(&self, at: POINT, doing: Doing, turns: bool, load: bool) -> Option<Choice> {
+        self.ask(at, doing, turns, load).ok().flatten()
     }
 
-    fn ask(&self, at: POINT, doing: Doing, turns: bool) -> Result<Option<Choice>> {
+    fn ask(&self, at: POINT, doing: Doing, turns: bool, load: bool) -> Result<Option<Choice>> {
         let entries = [
             (Choice::Open, "Open Lite Engine", true),
+            (Choice::Load, "Show computer load", load),
             (Choice::Pause, if doing.paused { "Go on" } else { "Pause" }, doing.shows || doing.paused),
             (Choice::Next, "Next wallpaper", turns),
             (Choice::Back, "Previous wallpaper", turns),

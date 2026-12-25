@@ -28,7 +28,7 @@ struct Line {
 }
 
 #[derive(Default)]
-pub(crate) struct Ear {
+pub struct Ear {
     line: Option<Line>,
     looked: Option<Instant>,
     /// The last sounds, the newest at the end.
@@ -110,7 +110,7 @@ impl Drop for Line {
 
 impl Ear {
     /// Brings `bands` up to date. `past` is how long ago the last time was.
-    pub(crate) fn listen(&mut self, bands: &mut [f32; BANDS], past: Duration) {
+    pub fn listen(&mut self, bands: &mut [f32; BANDS], past: Duration) {
         let now = Instant::now();
         if self.looked.is_none_or(|looked| now - looked > LOOK) {
             self.looked = Some(now);
@@ -144,7 +144,7 @@ impl Ear {
     }
 
     /// Nothing was to be heard for a while, so there is nothing to move.
-    pub(crate) fn is_silent(&self) -> bool {
+    pub fn is_silent(&self) -> bool {
         self.heard.is_none_or(|heard| heard.elapsed() > Duration::from_millis(1500))
     }
 }

@@ -82,7 +82,9 @@ impl Model {
             self.kept.save(&self.home.settings())?;
         }
         self.saved = (self.settings.clone(), self.library.clone());
-        if !talk::say(Word::Read) && (self.settings.wallpaper.running || self.settings.taskbar.active || self.settings.widgets.active) {
+        let wanted = &self.settings;
+        let wanted = wanted.wallpaper.running || wanted.taskbar.active || wanted.widgets.active || wanted.readout.active;
+        if !talk::say(Word::Read) && wanted {
             (self.start)();
         }
         Ok(false)

@@ -1,28 +1,151 @@
-//! What time and what day it is.
+//! What time it is.
 
-use super::{chance, middle, right, View};
-use crate::canvas::{around, Canvas, Ink, Point, BLACK, WHITE};
-use crate::now::days;
-use lite_core::settings::Card;
+use super::*;
+use lite_draw::{around, Point};
+use lite_sources::{zones, Time};
 use std::f32::consts::{PI, TAU};
 
-fn below(v: &View, half: &str) -> String {
-    if half.is_empty() { v.date() } else { format!("{}  ·  {half}", v.date()) }
+/// The date, and which half of the day it is if the hours do not say it.
+fn below(v: &View, half: &str) -> Short {
+    if half.is_empty() { v.date() } else { Short::of(format_args!("{half}, {}", &*v.date())) }
+}
+
+pub(super) fn plain(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let (hour, half) = v.hour(v.now.time.hour);
+    let minute = Short::of(format_args!("{:02}", v.now.time.minute));
+    let mut write = |first: usize, text: &str, how: Type, spot: Spot, ink: Ink| {
+        life.digits(on, first, text, how, spot, |text, spot, solid| v.number(on, text, how, spot, ink.at(solid)));
+    };
+    if v.format == Format::Wide {
+        // A shorter hour must not take the place of another digit.
+        let hour = Short::of(format_args!("{:>2}:", &*hour));
+        let how = left(letters(80.0, 600));
+        let wide = on.number_wide(&hour, how);
+        let x = PAD - 4.0 - if hour.starts_with(' ') { on.number_wide(" ", how) } else { 0.0 };
+        write(0, &hour, how, (x, 14.0, wide, 88.0), v.ink);
+        write(3, &minute, how, (x + wide, 14.0, v.w, 88.0), v.ink);
+        v.text(on, &below(v, half), left(letters(16.0, 400)), (PAD, v.h - 42.0, v.inner(), 24.0), v.soft);
+        return;
+    }
+    // Hours above minutes: so they can be twice as large.
+    let large = v.h / UNIT;
+    let how = left(letters(66.0 * large, 600));
+    let line = 58.0 * large;
+    let x = PAD - 2.0;
+    write(0, &Short::of(format_args!("{:>2}", &*hour)), how, (x, 14.0 * large, v.w, line), v.ink);
+    write(3, &minute, how, (x, 14.0 * large + line + 6.0, v.w, line), v.colour);
+    let wide = on.number_wide("00", how);
+    let side = (x + wide + 8.0, v.w - x - wide - 8.0 - 12.0);
+    if v.format == Format::Large {
+        v.text(on, half, right(BODY), (PAD, 18.0, v.inner(), 20.0), v.soft);
+        v.text(on, v.weekday(), left(BODY), (PAD, v.h - 38.0, v.inner(), 22.0), v.soft);
+        v.text(on, &Short::of(format_args!("{} {}", v.now.time.day, v.month())), right(BODY), (PAD, v.h - 38.0, v.inner(), 22.0), v.soft);
+    } else {
+        v.text(on, half, right(LABEL), (side.0, 18.0, side.1, 18.0), v.soft);
+        v.text(on, &v.weekday()[..3], right(LABEL), (side.0, v.h - 52.0, side.1, 18.0), v.soft);
+        v.number(on, &Short::of(format_args!("{}", v.now.time.day)), right(STRONG), (side.0, v.h - 35.0, side.1, 20.0), v.ink);
+    }
+}
+
+/// Which turn the hour hand and the minute hand have.
+fn turns(time: &Time) -> (f32, f32) {
+    let minutes = f32::from(time.minute) + f32::from(time.second) / 60.0;
+    ((f32::from(time.hour % 12) + minutes / 60.0) / 12.0, minutes / 60.0)
+}
+
+pub(super) fn hands(on: &Canvas, v: &View, life: &mut Life) {
+    v.card(on);
+    let c = (v.w / 2.0, v.h / 2.0);
+    let s = if v.format == Format::Large { 1.9 } else { 1.0 };
+    let radius = v.h / 2.0 - 12.0;
+    let large = v.format == Format::Large;
+    for mark in 0..60 {
+        let hour = mark % 5 == 0;
+        // The small one has no place for minutes.
+        if hour || large {
+            let turn = mark as f32 / 60.0;
+            on.line(around(c, radius, turn), around(c, radius - if hour { 7.0 * s } else { 4.0 }, turn), if hour { 1.5 * s.sqrt() } else { 1.0 }, if hour { v.soft } else { v.palette.track });
+        }
+    }
+    if large {
+        for hour in 1..=12 {
+            let at = around(c, radius - 32.0, hour as f32 / 12.0);
+            v.number(on, &Short::of(format_args!("{hour}")), middle(letters(20.0, 600)), (at.0 - 20.0, at.1 - 14.0, 40.0, 28.0), v.ink);
+        }
+    }
+    let (hour, minute) = turns(&v.now.time);
+    let hand = |turn: f32, long: f32, wide: f32, ink: Ink| on.line(c, around(c, long, turn), wide, ink);
+    hand(hour, radius * 0.52, 5.0 * s, v.ink);
+    hand(minute, radius * 0.80, 3.5 * s, v.ink);
+    // While nothing is to move it is painted once in a minute, and a second hand would be wrong.
+    if v.ticks {
+        let seconds = f32::from(v.now.time.minute) * 60.0 + f32::from(v.now.time.second);
+        let turn = life.hand(seconds) / 60.0;
+        on.line(around(c, 12.0 * s, turn + 0.5), around(c, radius * 0.88, turn), 1.5 * s.sqrt(), v.colour);
+        on.dot(c, 3.5 * s, v.colour);
+    } else {
+        on.dot(c, 3.5 * s, v.ink);
+    }
+}
+
+/// What the world clock shows if nothing was chosen.
+const USUAL: [&str; 4] = ["New York", "London", "Dubai", "Tokyo"];
+
+pub(super) fn world(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
+    let mut cities = USUAL;
+    let mut count = USUAL.len();
+    if !v.widget.cities.is_empty() {
+        count = v.widget.cities.len().min(cities.len());
+        cities.iter_mut().zip(&v.widget.cities).for_each(|(to, from)| *to = from);
+    }
+    if v.format == Format::Small {
+        count = 1;
+    }
+    let wide = (v.w - 16.0) / count as f32;
+    for (index, city) in cities.into_iter().take(count).enumerate() {
+        let Some(time) = zones::there(city) else {
+            continue;
+        };
+        let x = 8.0 + wide * index as f32;
+        let (c, radius) = ((x + wide / 2.0, 50.0), 32.0);
+        // A light face by day and a dark one by night.
+        let (face, ink) = if (7..19).contains(&time.hour) { (Ink::hex(0xF4_F5_F8), Ink::hex(0x1B_1E_26)) } else { (Ink::hex(0x11_14_1C), Ink::hex(0xE9_EC_F3)) };
+        on.dot(c, radius, face);
+        on.ring(c, radius - 0.5, 1.0, v.palette.edge_hover);
+        for hour in 0..12 {
+            on.dot(around(c, radius - 5.0, hour as f32 / 12.0), if hour % 3 == 0 { 1.3 } else { 0.7 }, ink.at(0.55));
+        }
+        let (hour, minute) = turns(&time);
+        on.line(c, around(c, radius * 0.48, hour), 3.0, ink);
+        on.line(c, around(c, radius * 0.76, minute), 2.0, ink);
+        on.dot(c, 2.4, v.colour);
+        let (hour, half) = v.hour(time.hour);
+        let said = Short::of(format_args!("{}:{:02}{}{half}", &*hour, time.minute, if half.is_empty() { "" } else { " " }));
+        v.text(on, city, middle(LABEL), (x, 92.0, wide, 18.0), v.soft);
+        v.number(on, &said, middle(STRONG), (x, 110.0, wide, 20.0), v.ink);
+        let other = match (i32::from(time.weekday) - i32::from(v.now.time.weekday)).rem_euclid(7) {
+            1 => "Tomorrow",
+            6 => "Yesterday",
+            _ => "",
+        };
+        v.text(on, other, middle(TINY), (x, 130.0, wide, 14.0), v.soft);
+    }
 }
 
 /// Coloured light wanders behind the time.
-pub(super) fn aurora(on: &Canvas, v: &View) {
-    const ROUND: f32 = 24.0;
-    v.card(on, ROUND);
+pub(super) fn aurora(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
     let lights = [0.0, 58.0, -62.0, 118.0].map(|by| v.colour.turned(by));
     if v.has_card() {
-        let strength = if v.widget.card == Card::Light { 0.42 } else { 0.60 };
+        let strength = if v.light { 0.42 } else { 0.60 };
         for (index, light) in lights.into_iter().enumerate() {
             let n = index as f64;
             let x = v.w * (0.14 + 0.24 * index as f32 + 0.15 * v.swing(11.0 + 3.0 * n, 0.21 * n));
             let y = v.h * (0.52 + 0.46 * v.swing(8.0 + 2.5 * n, 0.3 + 0.37 * n));
             let reach = (v.w * (0.33 + 0.06 * v.swing(7.0 + n, 0.4 * n)), v.h * 0.98);
-            on.light(v.all(), ROUND - 1.0, (x, y), reach, light.at(strength));
+            on.light(v.all(), ROUND, (x, y), reach, light.at(strength));
         }
     } else {
         // Without a card it becomes ribbons below the time.
@@ -39,14 +162,20 @@ pub(super) fn aurora(on: &Canvas, v: &View) {
         }
     }
     let (time, half) = v.clock();
-    v.text(on, &time, middle(60.0, 300), (0.0, 10.0, v.w, 74.0), v.ink);
-    v.text(on, &below(v, half), middle(14.0, 400), (0.0, 82.0, v.w, 22.0), v.ink.at(0.86));
+    v.edge(on);
+    v.number(on, &time, middle(letters(64.0, 600)), (0.0, 26.0, v.w, 74.0), v.ink);
+    v.text(on, &below(v, half), middle(BODY), (0.0, 104.0, v.w, 22.0), v.ink.at(0.86));
 }
 
 /// Hours, minutes and seconds are planets with a tail.
-pub(super) fn orbit(on: &Canvas, v: &View) {
-    v.card(on, 32.0);
-    let c = (v.w / 2.0, v.h / 2.0);
+pub(super) fn orbit(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
+    // Made for a side of 220.
+    on.moved(1.0, v.h / 220.0, (0.0, 0.0), (0.0, 0.0), || planets(on, v));
+}
+
+fn planets(on: &Canvas, v: &View) {
+    let c = (110.0, 110.0);
     let time = &v.now.time;
     let seconds = f32::from(time.second) + f32::from(time.milli) / 1000.0;
     let minutes = f32::from(time.minute) + seconds / 60.0;
@@ -70,18 +199,17 @@ pub(super) fn orbit(on: &Canvas, v: &View) {
         on.dot((at.0 - size * 0.28, at.1 - size * 0.28), size * 0.34, WHITE.at(0.75));
     }
     let (time, half) = v.clock();
-    v.text(on, &time, middle(25.0, 600), (c.0 - 44.0, c.1 - 22.0, 88.0, 32.0), v.ink);
-    let below = if half.is_empty() { format!("{} {}", &v.weekday()[..3], v.now.time.day) } else { half.into() };
-    v.text(on, &below, middle(12.0, 400), (c.0 - 40.0, c.1 + 8.0, 80.0, 17.0), v.soft);
+    v.number(on, &time, middle(letters(27.0, 600)), (c.0 - 44.0, c.1 - 22.0, 88.0, 32.0), v.ink);
+    let below = if half.is_empty() { Short::of(format_args!("{} {}", &v.weekday()[..3], v.now.time.day)) } else { Short::of(format_args!("{half}")) };
+    v.text(on, &below, middle(letters(13.0, 400)), (c.0 - 40.0, c.1 + 8.0, 80.0, 17.0), v.soft);
 }
 
 /// A flight through the stars.
-pub(super) fn stars(on: &Canvas, v: &View) {
-    const ROUND: f32 = 26.0;
-    v.card(on, ROUND);
+pub(super) fn stars(on: &Canvas, v: &View, _: &mut Life) {
+    v.card(on);
     let c = (v.w / 2.0, v.h / 2.0);
     if v.has_card() {
-        on.light(v.all(), ROUND - 1.0, c, (v.w * 0.62, v.h * 0.95), v.colour.at(0.34));
+        on.light(v.all(), ROUND, c, (v.w * 0.62, v.h * 0.95), v.colour.at(0.34));
     }
     let inside = |(x, y): Point| x > 8.0 && x < v.w - 8.0 && y > 8.0 && y < v.h - 8.0;
     for star in 0..90 {
@@ -94,54 +222,11 @@ pub(super) fn stars(on: &Canvas, v: &View) {
             on.line(from, to, 0.7 + 1.5 * near, light.at((depth * 1.5).min(0.92)));
         }
     }
-    if v.has_card() && v.widget.card != Card::Light {
-        on.light(v.all(), ROUND - 1.0, c, (v.w * 0.36, v.h * 0.42), Ink::hex(0x05_06_0C).at(0.6));
+    if v.has_card() && !v.light {
+        on.light(v.all(), ROUND, c, (v.w * 0.36, v.h * 0.42), Ink::hex(0x05_06_0C).at(0.6));
     }
     let (time, half) = v.clock();
-    v.text(on, &time, middle(54.0, 600), (0.0, c.1 - 46.0, v.w, 66.0), v.ink);
-    v.text(on, &below(v, half), middle(14.0, 400), (0.0, c.1 + 19.0, v.w, 22.0), v.ink.at(0.88));
-}
-
-pub(super) fn plain(on: &Canvas, v: &View) {
-    v.card(on, 26.0);
-    let (time, half) = v.clock();
-    v.text(on, &time, middle(88.0, 200), (0.0, 6.0, v.w, 98.0), v.colour_or_ink());
-    v.text(on, &below(v, half), middle(17.0, 400), (0.0, 101.0, v.w, 26.0), v.ink.at(0.90));
-}
-
-impl View<'_> {
-    /// White would not be seen on a light card.
-    fn colour_or_ink(&self) -> Ink {
-        if self.widget.colour.is_some() { self.colour } else { self.ink }
-    }
-}
-
-pub(super) fn calendar(on: &Canvas, v: &View) {
-    v.card(on, 24.0);
-    let time = &v.now.time;
-    v.text(on, v.month(), super::left(17.0, 600), (20.0, 14.0, 150.0, 26.0), v.ink);
-    v.text(on, &time.year.to_string(), right(14.0, 400), (v.w - 90.0, 14.0, 70.0, 26.0), v.soft);
-    let one = (v.w - 28.0) / 7.0;
-    let place = |column: usize, row: usize| (14.0 + column as f32 * one, 46.0 + row as f32 * 27.5, one, 26.0);
-    for (column, day) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].into_iter().enumerate() {
-        v.text(on, day, middle(11.5, 600), place(column, 0), v.ink.at(0.55));
-    }
-    // On which weekday the month begins, counted from Monday.
-    let today = usize::from(time.day.max(1));
-    let begins = (usize::from(time.weekday) + 6 + 35 - (today - 1)) % 7;
-    for day in 1..=usize::from(days(time.year, time.month)) {
-        let at = begins + day - 1;
-        let spot = place(at % 7, 1 + at / 7);
-        let is_today = day == today;
-        if is_today {
-            on.dot((spot.0 + one / 2.0, spot.1 + 13.0), 13.0, v.colour);
-        }
-        let ink = match () {
-            () if is_today && v.colour.0.iter().sum::<f32>() > 2.1 => BLACK.at(0.85),
-            () if is_today => WHITE,
-            () if at % 7 > 4 => v.ink.at(0.62),
-            () => v.ink.at(0.92),
-        };
-        v.text(on, &day.to_string(), middle(13.0, if is_today { 700 } else { 400 }), spot, ink);
-    }
+    v.edge(on);
+    v.number(on, &time, middle(letters(58.0, 600)), (0.0, c.1 - 46.0, v.w, 66.0), v.ink);
+    v.text(on, &below(v, half), middle(BODY), (0.0, c.1 + 21.0, v.w, 22.0), v.ink.at(0.88));
 }

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 lite-bar.workspace = true
 lite-core.workspace = true
+lite-monitor.workspace = true
 lite-service.workspace = true
 lite-setup.workspace = true
 lite-ui.workspace = true

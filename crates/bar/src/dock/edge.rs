@@ -7,7 +7,7 @@ use super::paint::Area;
 use windows::Win32::Foundation::{POINT, RECT};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Edge {
+pub enum Edge {
     #[default]
     Bottom,
     Top,
@@ -17,7 +17,7 @@ pub(crate) enum Edge {
 
 impl Edge {
     /// Where a taskbar is on its screen, also while it has slid out of it.
-    pub(crate) fn of(bar: &RECT, screen: &RECT) -> Self {
+    pub fn of(bar: &RECT, screen: &RECT) -> Self {
         if bar.right - bar.left >= bar.bottom - bar.top {
             if bar.top - screen.top < screen.bottom - bar.bottom { Self::Top } else { Self::Bottom }
         } else if bar.left - screen.left < screen.right - bar.right {
@@ -28,27 +28,27 @@ impl Edge {
     }
 
     /// Whether the icons stand one below the other.
-    pub(crate) fn upright(self) -> bool {
+    pub fn upright(self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }
 
     /// Start and end of `area` along the edge.
-    pub(crate) fn along(self, area: &RECT) -> (i32, i32) {
+    pub fn along(self, area: &RECT) -> (i32, i32) {
         if self.upright() { (area.top, area.bottom) } else { (area.left, area.right) }
     }
 
     /// How far `area` reaches into the screen.
-    pub(crate) fn depth(self, area: &RECT) -> i32 {
+    pub fn depth(self, area: &RECT) -> i32 {
         if self.upright() { area.right - area.left } else { area.bottom - area.top }
     }
 
     /// Width and height of a window that is `size` long and deep.
-    pub(crate) fn window(self, size: (i32, i32)) -> (i32, i32) {
+    pub fn window(self, size: (i32, i32)) -> (i32, i32) {
         if self.upright() { (size.1, size.0) } else { size }
     }
 
     /// The strip of `screen` along this edge that is so deep.
-    pub(crate) fn strip(self, screen: &RECT, deep: i32) -> RECT {
+    pub fn strip(self, screen: &RECT, deep: i32) -> RECT {
         let mut strip = *screen;
         match self {
             Self::Bottom => strip.top = screen.bottom - deep,
@@ -60,7 +60,7 @@ impl Edge {
     }
 
     /// Left top corner of a window that is so deep and begins at `along`.
-    pub(crate) fn corner(self, screen: &RECT, along: i32, deep: i32) -> (i32, i32) {
+    pub fn corner(self, screen: &RECT, along: i32, deep: i32) -> (i32, i32) {
         let strip = self.strip(screen, deep);
         if self.upright() { (strip.left, along) } else { (along, strip.top) }
     }
@@ -77,7 +77,7 @@ impl Edge {
     }
 
     /// The way back for a point.
-    pub(crate) fn back(self, (x, y): (i32, i32), deep: i32) -> (i32, i32) {
+    pub fn back(self, (x, y): (i32, i32), deep: i32) -> (i32, i32) {
         match self {
             Self::Bottom => (x, y),
             Self::Top => (x, deep - y),
@@ -87,7 +87,7 @@ impl Edge {
     }
 
     /// The point `far` from the edge and at `along`.
-    pub(crate) fn point(self, screen: &RECT, along: i32, far: i32) -> POINT {
+    pub fn point(self, screen: &RECT, along: i32, far: i32) -> POINT {
         match self {
             Self::Bottom => POINT { x: along, y: screen.bottom - far },
             Self::Top => POINT { x: along, y: screen.top + far },
@@ -98,7 +98,7 @@ impl Edge {
 
     /// Left top corner of something of the given size that stands `far` from the edge with its
     /// middle at `along`, and stays `air` inside the screen.
-    pub(crate) fn beside(self, screen: &RECT, along: i32, far: i32, size: (i32, i32), air: i32) -> (i32, i32) {
+    pub fn beside(self, screen: &RECT, along: i32, far: i32, size: (i32, i32), air: i32) -> (i32, i32) {
         let at = self.point(screen, along, far);
         let (x, y) = match self {
             Self::Bottom => (at.x - size.0 / 2, at.y - size.1),

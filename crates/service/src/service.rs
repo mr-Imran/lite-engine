@@ -15,12 +15,15 @@ use lite_core::store::Sections;
 use lite_desktop::behind::{self, Place};
 use lite_desktop::screens::{screens, Screen};
 use lite_desktop::sight::{look, Watch};
+use lite_desktop::small::of_windows;
 use lite_desktop::talk::{self, Doing, Word};
+use lite_monitor::{Monitor, Plan as Numbers};
 use lite_player::Tell;
 use lite_scenes::engine::{Engine, Phase};
 use lite_scenes::steam;
-use lite_widgets::{Plan as Shelf, Pose, Stage};
+use lite_widgets::{place as place_widget, Common, Plan as Shelf, Pose, Stage};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
@@ -53,6 +56,9 @@ const NOT_BEFORE: Duration = Duration::from_millis(150);
 /// How often to listen whether others make a sound; only while we do.
 const LISTEN: Duration = Duration::from_millis(1500);
 
+/// Opens the window of Lite Engine with these words.
+pub type Open = fn(&[&str]);
+
 struct Service {
     window: HWND,
     home: Home,
@@ -66,6 +72,8 @@ struct Service {
     /// Draws what our own player cannot.
     engine: Engine,
     drawn: Vec<Scene>,
+    /// A picture of what every screen shows, for the glass of the widgets.
+    pictures: Vec<Option<PathBuf>>,
     widgets: Stage,
     watch: Option<Watch>,
     looked: Instant,
@@ -75,7 +83,8 @@ struct Service {
     failed: bool,
     tray: Tray,
     taskbar: Owner,
-    open: fn(),
+    monitor: Monitor,
+    open: Open,
 }
 
 thread_local! {
@@ -101,7 +110,7 @@ fn read(home: &Home) -> (Settings, Library) {
 }
 
 impl Service {
-    fn new(window: HWND, home: Home, open: fn()) -> Self {
+    fn new(window: HWND, home: Home, open: Open) -> Self {
         let (settings, library) = read(&home);
         let mut memory: Memory = Sections::load(&home.memory()).take("memory");
         let turn = Turn::new(&settings, &mut memory, seed(), Instant::now());
@@ -120,6 +129,7 @@ impl Service {
             walls: Walls::default(),
             engine,
             drawn: Vec::new(),
+            pictures: Vec::new(),
             widgets: Stage::default(),
             watch: None,
             looked: Instant::now(),
@@ -129,6 +139,7 @@ impl Service {
             failed: false,
             tray: Tray::new(window, TRAY),
             taskbar,
+            monitor: Monitor::new(open),
             open,
         }
     }
@@ -149,10 +160,18 @@ impl Service {
         }
     }
 
+    /// The numbers on the taskbar. They have nothing to do with the wallpaper.
+    fn show_numbers(&mut self) {
+        let readout = &self.settings.readout;
+        let plan = readout.active.then(|| Numbers { readout: readout.clone(), unseen: LOCKED.get() || DARK.get() });
+        self.monitor.set(plan);
+    }
+
     /// Files, screens or the time have changed: shows what is to be shown now.
     fn show(&mut self) {
         let scenes = plan(&self.settings, &self.library, &self.screens, self.turn.item(minute()));
         let any = !scenes.is_empty() || self.has_widgets();
+        self.pictures = if self.has_widgets() { self.pictures(&scenes) } else { Vec::new() };
         if any && self.place.is_none_or(|place| !place.exists()) {
             self.place = behind::find();
         }
@@ -183,6 +202,26 @@ impl Service {
         self.look();
     }
 
+    /// Where there is none of our wallpapers, the one of Windows is seen.
+    fn pictures(&self, scenes: &[Scene]) -> Vec<Option<PathBuf>> {
+        let mut pictures = vec![of_windows(); self.screens.len()];
+        for scene in scenes {
+            let picture = self.library.find(&scene.item).map(|item| item.picture().to_owned());
+            scene.spots.iter().filter_map(|spot| Some((spot.screen, picture.clone()?))).for_each(|(screen, picture)| pictures[screen] = Some(picture));
+        }
+        pictures
+    }
+
+    /// Windows looks different, and the widgets do as it does.
+    fn restyle(&mut self) {
+        if self.has_widgets() {
+            self.pictures = self.pictures(&plan(&self.settings, &self.library, &self.screens, self.turn.item(minute())));
+            self.widgets.again();
+            self.decision = None;
+            self.look();
+        }
+    }
+
     fn has_widgets(&self) -> bool {
         self.settings.widgets.active && !self.settings.widgets.items.is_empty() && !self.screens.is_empty()
     }
@@ -190,6 +229,7 @@ impl Service {
     /// Looks at what is going on and tells the players if that changes anything.
     fn look(&mut self) {
         self.looked = Instant::now();
+        self.show_numbers();
         self.after(LATER, None);
         if self.walls.is_empty() && self.drawn.is_empty() && !self.has_widgets() {
             // Nothing runs that could be paused, so there is nothing to look out for.
@@ -234,14 +274,30 @@ impl Service {
         };
         let saves = self.settings.pause.when_covered;
         let main = self.screens.iter().position(|screen| screen.main).unwrap_or(0);
-        let poses = self.settings.widgets.items.iter().map(|widget| {
+        let widgets = &self.settings.widgets;
+        let poses = widgets.items.iter().map(|widget| {
             let index = self.screens.iter().position(|screen| screen.name == widget.screen).unwrap_or(main);
             let screen = &self.screens[index];
             let hidden = self.world.away || saves && self.world.screens.get(index).is_some_and(|view| view.covered);
             let run = if hidden { Run::Rest } else { runs.get(index).map_or(Run::Play, |run| (*run).min(Run::Hold)) };
-            Pose::new(widget, &screen.work, screen.scale, run)
+            Pose {
+                area: place_widget(widget, &screen.work, screen.scale, widgets.grid),
+                screen: screen.area,
+                behind: self.pictures.get(index).cloned().flatten(),
+                scale: screen.scale * f32::from(widget.size) / 100.0,
+                widget: widget.clone(),
+                run,
+            }
         });
-        let plan = Shelf { place, moving: self.settings.widgets.moving, poses: poses.collect() };
+        let common = Common {
+            moving: widgets.moving,
+            card: widgets.card,
+            solid: f32::from(widgets.solid) / 100.0,
+            shade: widgets.shade,
+            colour: widgets.colour.or(self.settings.look.accent),
+            follow: self.settings.look.follow,
+        };
+        let plan = Shelf { place, common, poses: poses.collect() };
         self.widgets.set(Some(plan));
     }
 
@@ -378,15 +434,16 @@ impl Service {
 /// What the user has clicked in the menu. The service is not borrowed while the menu is open, since
 /// Windows goes on sending messages then.
 fn menu(at: POINT) {
-    let Some((tray, doing, turns)) = SERVICE.with_borrow(|service| {
+    let Some((tray, doing, turns, load)) = SERVICE.with_borrow(|service| {
         let service = service.as_ref()?;
-        Some((service.tray.for_menu(), service.doing(), service.settings.rotation.active))
+        Some((service.tray.for_menu(), service.doing(), service.settings.rotation.active, service.monitor.is_running()))
     }) else {
         return;
     };
-    let chosen = tray.menu(at, doing, turns);
+    let chosen = tray.menu(at, doing, turns, load);
     with(|service| match chosen {
-        Some(Choice::Open) => (service.open)(),
+        Some(Choice::Open) => (service.open)(&[]),
+        Some(Choice::Load) => service.monitor.toggle(),
         Some(Choice::Next) => service.step(true),
         Some(Choice::Back) => service.step(false),
         Some(Choice::Pause) => _ = service.hear(Word::Pause),
@@ -416,7 +473,7 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
         TRAY => match l.0 as u32 & 0xFFFF {
             WM_CONTEXTMENU => menu(POINT { x: (w.0 & 0xFFFF) as i16 as i32, y: (w.0 >> 16 & 0xFFFF) as i16 as i32 }),
             // With the mouse and with the keyboard.
-            SELECT | KEY_SELECT => with(|service| (service.open)()),
+            SELECT | KEY_SELECT => with(|service| (service.open)(&[])),
             _ => {}
         },
         talk::MESSAGE => {
@@ -430,6 +487,8 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
         // Screens say several times that they have changed, and need a moment.
         WM_DISPLAYCHANGE => _ = SetTimer(Some(window), SCREENS, 700, None),
         WM_SETTINGCHANGE if w.0 as u32 == SPI_SETWORKAREA.0 => _ = SetTimer(Some(window), SCREENS, 700, None),
+        // The theme, the colour or the wallpaper of Windows.
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => with(|service| service.restyle()),
         WM_TIMECHANGE => with(|service| {
             service.widgets.again();
             service.show();
@@ -447,6 +506,9 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
             let about = &*(l.0 as *const POWERBROADCAST_SETTING);
             if about.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                 DARK.set(about.Data[0] == 0);
+            } else {
+                // While power is saved, less moves.
+                with(|service| service.widgets.again());
             }
             SetTimer(Some(window), LATER, 10, None);
         }
@@ -463,7 +525,7 @@ fn explorer() -> u32 {
 }
 
 /// Runs until it is told to quit. `open` shows the window of Lite Engine.
-pub fn run(home: Home, open: fn()) -> Result<()> {
+pub fn run(home: Home, open: Open) -> Result<()> {
     unsafe {
         // Only one for every user who is signed in.
         let _only = CreateMutexW(None, true, w!("Local\\LiteEngineService"))?;

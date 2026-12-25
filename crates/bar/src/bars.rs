@@ -1,7 +1,7 @@
 //! The taskbars of all screens.
 
 use std::ffi::c_void;
-use windows::core::{w, BOOL};
+use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
@@ -20,10 +20,13 @@ impl Taskbar {
     }
 }
 
-/// The one of the first screen comes first.
+/// The one of the first screen comes first. A test may bring one of its own.
 pub(crate) fn taskbars() -> Vec<Taskbar> {
     let mut found = Vec::new();
-    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+    let stands_in = std::env::var("LITE_ENGINE_TASKBAR").ok().map(HSTRING::from);
+    let real = [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")];
+    let classes = stands_in.as_ref().map_or(real, |name| [PCWSTR(name.as_ptr()), w!("")]);
+    for class in classes.into_iter().filter(|class| unsafe { !class.as_wide().is_empty() }) {
         let mut last = None;
         while let Ok(window) = unsafe { FindWindowExW(None, last, class, None) } {
             let mut rect = RECT::default();
