@@ -14,4 +14,4 @@ pub use ground::{Ground, Grounds};
 pub use life::Life;
 pub use lite_draw::Canvas;
 pub use lite_sources::{weather, zones, Cover, Now, Song, Time};
-pub use stage::{place, Common, Plan, Pose, Stage};
+pub use stage::{grid, place, Common, Plan, Pose, Stage};

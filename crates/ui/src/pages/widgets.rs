@@ -12,7 +12,7 @@ use lite_core::settings::{Card, Format, Measure, Shade, Task, Town, Widget, Widg
 use lite_desktop::screens::Screen;
 use lite_style::motion::{LIFTED, PRESSED};
 use lite_widgets::weather::{self, Found};
-use lite_widgets::{family, format, formats, name, place as place_of, size, size_of, zones::CITIES, Family, Look as Glass, Now, GAP, KINDS, UNIT};
+use lite_widgets::{family, format, formats, name, place as place_of, size, size_of, zones::CITIES, grid as grid_of, Family, Look as Glass, Now, GAP, KINDS, UNIT};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
@@ -88,14 +88,16 @@ fn free_place(items: &[Widget], new: &Widget, screens: &[Screen], at: usize) -> 
     let taken: Vec<RECT> = those_on(items, screens, at).into_iter().map(|index| place_of(&items[index], &screen.work, screen.scale, true)).collect();
     let scale = screen.scale * f32::from(new.size) / 100.0;
     let (w, h) = size(new);
-    let (step, gap) = ((UNIT + GAP) * scale, GAP * scale);
-    let count = |long: i32, own: f32| (((long as f32 - gap - own * scale) / step).floor() as i32).max(0);
     let work = &screen.work;
-    let (columns, rows) = (count(work.right - work.left, w), count(work.bottom - work.top, h));
+    let (corner, step) = grid_of(work, scale);
+    // The same distance is kept on the far sides.
+    let count = |to: i32, first: f32, own: f32| (((to as f32 - GAP * scale - own * scale - first) / step + 0.01).floor() as i32).max(0);
+    let (columns, rows) = (count(work.right, corner.0, w), count(work.bottom, corner.1, h));
     let mut one = new.clone();
-    for row in 0..=rows {
-        for column in (0..=columns).rev() {
-            let (left, top) = (work.left as f32 + gap + step * column as f32, work.top as f32 + gap + step * row as f32);
+    // Whole tiles, although the grid has four lines for each.
+    for row in (0..=rows).step_by(4) {
+        for column in (0..=columns).rev().step_by(4) {
+            let (left, top) = (corner.0 + step * column as f32, corner.1 + step * row as f32);
             put(&mut one, &RECT { left: left as i32, top: top as i32, right: (left + w * scale) as i32, bottom: (top + h * scale) as i32 }, work);
             let place = place_of(&one, work, screen.scale, true);
             if !taken.iter().any(|taken| meet(taken, &place)) {
@@ -310,14 +312,12 @@ impl WidgetsPage {
         let shown = ui.moving(id("widgets grid"), 0, f32::from(u8::from(grid && self.pull.is_some())));
         if shown > 0.0 {
             let size = self.pull.and_then(|(pulled, ..)| widgets.items.get(pulled)).map_or(100, |widget| widget.size);
-            let unit = one * screen.scale * f32::from(size) / 100.0;
-            let (step, gap) = ((UNIT + GAP) * unit, GAP * unit);
-            let lines = |from: f32, to: f32| (0..60).map(move |index| from + gap + step * index as f32).take_while(move |at| at + UNIT * unit <= to + 1.0);
-            for y in lines(work.y, work.bottom()) {
-                for x in lines(work.x, work.right()) {
-                    let cell = Area::new(x, y, UNIT * unit, UNIT * unit);
-                    ui.paint.fill(&cell, 12.0 * unit, Colour::hex(0xFF_FF_FF).at(0.10 * shown));
-                    ui.paint.frame(&cell, 12.0 * unit, 1.0, Colour::hex(0xFF_FF_FF).at(0.30 * shown));
+            let ((left, top), step) = grid_of(&screen.work, screen.scale * f32::from(size) / 100.0);
+            let along = |from: f32, to: i32| (0..).map(move |index| from + step * index as f32).take_while(move |at| *at < to as f32);
+            for y in along(top, screen.work.bottom) {
+                for x in along(left, screen.work.right) {
+                    let at = (map.x + (x - screen.area.left as f32) * one, map.y + (y - screen.area.top as f32) * one);
+                    ui.paint.fill(&Area::new(at.0 - 1.0, at.1 - 1.0, 2.0, 2.0), 0.0, Colour::hex(0xFF_FF_FF).at(0.45 * shown));
                 }
             }
         }
@@ -791,10 +791,10 @@ mod tests {
         let places: Vec<RECT> = items.iter().map(|item| place_of(item, &screen.work, 1.0, true)).collect();
         // Sixty small tiles fit on this screen, and all kinds together need fewer.
         for (index, one) in places.iter().enumerate() {
-            assert!(one.left >= 12 && one.right <= 1920 && one.top >= 12 && one.bottom <= 1040, "{index} is outside");
+            assert!(one.left >= 12 && one.right <= 1908 && one.top >= 12 && one.bottom <= 1040, "{index} is outside");
             assert!(places[index + 1..].iter().all(|other| !meet(one, other)), "{index} covers another");
         }
-        assert_eq!(places[0].top, 12, "the first one is at the upper edge");
+        assert_eq!((places[0].top, 1920 - places[0].right), (22, 21), "the first one is in the corner");
     }
 
     #[test]

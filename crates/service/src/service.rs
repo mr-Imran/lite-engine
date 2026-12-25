@@ -171,7 +171,7 @@ impl Service {
     fn show(&mut self) {
         let scenes = plan(&self.settings, &self.library, &self.screens, self.turn.item(minute()));
         let any = !scenes.is_empty() || self.has_widgets();
-        self.pictures = self.has_widgets().then(|| self.pictures(&scenes)).unwrap_or_default();
+        self.pictures = if self.has_widgets() { self.pictures(&scenes) } else { Vec::new() };
         if any && self.place.is_none_or(|place| !place.exists()) {
             self.place = behind::find();
         }

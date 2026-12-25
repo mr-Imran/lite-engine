@@ -49,22 +49,34 @@ pub struct Pose {
     pub run: Run,
 }
 
-/// Where a widget lies on the part of a screen that is not covered by the taskbar. With a grid, all of
-/// them have the same distance from each other, counted from the corner on the upper left.
-pub fn place(widget: &Widget, work: &RECT, scale: f32, grid: bool) -> RECT {
+/// The grid for widgets of a size: its corner on the upper left, and from one line to the next. A step is
+/// a quarter of a small tile and its distance. So tiles meet, and there is still a choice. What does not
+/// fit is shared by both sides, so that the edges are the same.
+pub fn grid(work: &RECT, scale: f32) -> ((f32, f32), f32) {
+    let (gap, step) = (GAP * scale, (crate::draw::UNIT + GAP) * scale / 4.0);
+    let start = |from: i32, to: i32| {
+        let rest = (to - from) as f32 - 2.0 * gap - crate::draw::UNIT * scale;
+        from as f32 + gap + if rest > 0.0 { rest % step / 2.0 } else { 0.0 }
+    };
+    ((start(work.left, work.right), start(work.top, work.bottom)), step)
+}
+
+/// Where a widget lies on the part of a screen that is not covered by the taskbar. On the grid, all of
+/// them have the same distance from each other.
+pub fn place(widget: &Widget, work: &RECT, scale: f32, keeps: bool) -> RECT {
     let (w, h) = size(widget);
     let scale = scale * f32::from(widget.size) / 100.0;
     let (wide, high) = ((w * scale).round() as i32, (h * scale).round() as i32);
-    let gap = GAP * scale;
-    // A quarter of a small tile and its distance. So tiles meet, and there is still a choice.
-    let step = (crate::draw::UNIT + GAP) * scale / 4.0;
-    let along = |from: i32, to: i32, long: i32, at: f32| {
+    let (corner, step) = grid(work, scale);
+    let along = |from: i32, to: i32, long: i32, at: f32, first: f32| {
         let start = from as f32 + at * (to - from) as f32 - long as f32 / 2.0;
-        let start = if grid { from as f32 + gap + ((start - from as f32 - gap) / step).round() * step } else { start };
+        // The last line is the one that leaves the same distance on the far side.
+        let last = ((to as f32 - GAP * scale - long as f32 - first) / step + 0.05).floor().max(0.0);
+        let start = if keeps { first + ((start - first) / step).round().clamp(0.0, last) * step } else { start };
         // It stays on the screen as a whole if it fits at all.
         (start.round() as i32).min(to - long).max(from)
     };
-    let (left, top) = (along(work.left, work.right, wide, widget.x), along(work.top, work.bottom, high, widget.y));
+    let (left, top) = (along(work.left, work.right, wide, widget.x, corner.0), along(work.top, work.bottom, high, widget.y, corner.1));
     RECT { left, top, right: left + wide, bottom: top + high }
 }
 
@@ -577,7 +589,10 @@ mod tests {
         // Two that were put down nearly beside each other.
         let at = |left: f32, top: f32| Widget { kind: WidgetKind::Hands, x: (left + 78.0) / 1920.0, y: (top + 78.0) / 1040.0, ..Widget::default() };
         let (one, other) = (place(&at(15.0, 8.0), &WORK, 1.0, true), place(&at(175.0, 21.0), &WORK, 1.0, true));
-        assert_eq!((one.left, one.top), (1932, 12));
+        assert_eq!((one.left - 1920, one.top), (21, 22));
+        // On the other side it is as far from the edge.
+        let last = place(&Widget { x: 1.0, y: 1.0, ..at(0.0, 0.0) }, &WORK, 1.0, true);
+        assert_eq!((3840 - last.right, 1040 - last.bottom), (21, 22));
         assert_eq!((other.left - one.right, other.top - one.top), (GAP as i32, 0));
         // And what has a place on the grid keeps it.
         let back = |area: RECT| Widget { x: ((area.left + area.right) as f32 / 2.0 - 1920.0) / 1920.0, y: (area.top + area.bottom) as f32 / 2.0 / 1040.0, ..at(0.0, 0.0) };

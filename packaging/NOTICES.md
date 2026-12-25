@@ -28,6 +28,11 @@ version.
 The libraries in Rust that these programs are made with are listed in `LIBRARIES.txt`, with their
 licences and where to find them.
 
+## Weather
+
+The weather is by Open-Meteo.com (https://open-meteo.com), under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). It is only asked for a town that the user has chosen.
+
 ## Names
 
 Wallpaper Engine is a product of its own makers, and Steam is a trademark of Valve Corporation.

@@ -20,16 +20,21 @@ fn sun(on: &Canvas, c: Point, size: f32) {
 
 /// A disc without the part that another one covers.
 fn moon(on: &Canvas, (x, y): Point, size: f32, ink: Ink) {
-    const STEPS: usize = 14;
+    const STEPS: usize = 16;
+    /// Half of the opening, and how far the circle that is cut out lies on the right.
+    const OPEN: f32 = 0.87;
+    const ASIDE: f32 = 0.55;
     let radius = size * 0.34;
+    let (high, wide) = OPEN.sin_cos();
+    let (inner, turn) = ((wide - ASIDE).hypot(high), high.atan2(wide - ASIDE));
     let mut edge = [(0.0, 0.0); 2 * STEPS + 2];
     for step in 0..=STEPS {
         let share = step as f32 / STEPS as f32;
-        // Outside from the upper end to the lower one, and back on a flatter curve.
-        let (sin, cos) = (PI * (0.72 - 1.44 * share)).sin_cos();
-        edge[step] = (x - radius * cos, y - radius * sin);
-        let (sin, cos) = (PI * (0.72 - 1.44 * (1.0 - share))).sin_cos();
-        edge[2 * STEPS + 1 - (STEPS - step)] = (x - radius * cos.min(0.35) * 0.2 + radius * 0.42 * (1.0 - cos.max(-1.0)) * 0.5, y - radius * sin);
+        // Along the outside from the lower end to the upper one, and back on the inside.
+        let (sin, cos) = (OPEN + (2.0 * PI - 2.0 * OPEN) * share).sin_cos();
+        edge[step] = (x + radius * cos, y + radius * sin);
+        let (sin, cos) = (turn + (2.0 * PI - 2.0 * turn) * share).sin_cos();
+        edge[2 * STEPS + 1 - step] = (x + radius * (ASIDE + inner * cos), y + radius * inner * sin);
     }
     on.area(&edge, ink);
 }

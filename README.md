@@ -1,14 +1,15 @@
 # Lite Engine
 
 Living wallpapers for Windows that you forget are there: videos, GIFs, pictures, and the scenes and web
-pages of Wallpaper Engine. With widgets on the desktop, a taskbar you can shape, and a dock whose icons
-grow under the pointer.
+pages of Wallpaper Engine. With widgets on the desktop, the load of the computer on the taskbar, a taskbar
+you can shape, and a dock whose icons grow under the pointer.
 
-![A desktop with clock, calendar, sky, meters and music](docs/pictures/desktop.jpg)
+![A dark desktop with clock, weather, calendar, meters and tasks](docs/pictures/desktop.jpg)
 
 | | |
 | --- | --- |
 | ![The library, dark](docs/pictures/library-dark.png) | ![The library, light](docs/pictures/library-light.png) |
+| ![A light desktop whose widgets take the colours of the wallpaper](docs/pictures/desktop-light.jpg) | ![The panel with the load of the computer](docs/pictures/panel-dark.png) |
 | ![Widgets are placed on a small copy of the screen](docs/pictures/widgets-dark.png) | ![Taskbar and dock](docs/pictures/taskbar-dark.png) |
 
 ## What it does
@@ -22,9 +23,18 @@ grow under the pointer.
 - The Steam Workshop to look around in, and links to other places with free wallpapers.
 
 **Widgets**
-- 14 of them: four clocks, calendar, sky, the day in percent, CPU, memory and graphics in three looks,
-  network, a spectrum of what you hear, the song that is playing, and notes.
+- 21 kinds in up to four sizes: clocks, the time in other cities, date, calendar, weather, batteries,
+  meters, network, a spectrum of what you hear, the song that is playing, notes and tasks.
+- They meet on a grid. Their glass takes the colours of the wallpaper, dark or light as Windows is.
 - You place them on a small copy of the screen, and choose size, card and colour.
+- The weather comes from [Open-Meteo](https://open-meteo.com) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+  It is only asked if you place this widget and choose a town.
+
+**The load of the computer**
+- Processor, graphics, memory and temperature in small numbers beside the clock.
+- A click opens a panel with a minute of history for each of them, network and drives.
+- The temperature is that of the graphics chip. Windows tells that of the processor only to drivers.
+- The whole panel works with the keyboard and with screen readers.
 
 **Taskbar and dock**
 - Clear, blurred, glass or in one colour; whole, with round ends, or in separate pieces.
@@ -48,8 +58,11 @@ Measured on Windows 10 with a Ryzen 7 5700G and an RTX 5060, with a silent H.264
 | The video is playing | 1.5 % | 98 MB in use, most of it for the decoder |
 | The desktop is covered | below 0.1 % | |
 | A still picture on two screens | below 0.1 % | 19 MB of its own |
-| One moving widget | about 2 % | |
-| The plain clock | 0.05 % | |
+| One moving widget | about 1 to 2 % | |
+| The plain clock | 0.2 % | |
+| 14 moving widgets | about 10 % | |
+| The numbers on the taskbar | 0.2 % | 6 MB more |
+| The open panel, with moving graphs | about 7 % | 30 MB, gone when it closes |
 
 The graphics chip decodes the video, which keeps the video part of the 5700G busy for about 9 % of the
 time, and its 3D part for about 6 %. On the RTX 5060 the 3D part has next to nothing to do.
@@ -83,7 +96,13 @@ the service that shows the wallpaper. They only share files, so each works witho
 | `crates/core` | Settings, library, rules for pausing, turns, releases. Knows nothing of Windows. |
 | `crates/player` | Decodes and shows videos, GIFs and pictures. |
 | `crates/desktop` | The place behind the icons, screens, and whether anybody can see them. |
+| `crates/style` | Colours, sizes and movements that everything shares. |
+| `crates/draw` | Paints text, graphs and signs. |
+| `crates/sources` | Loads, batteries, weather, music and time. |
 | `crates/widgets` | Clocks, meters and the others, for the desktop and for previews. |
+| `crates/monitor` | The numbers on the taskbar and their panel. |
+| `crates/access` | Tells screen readers what is there. |
+| `crates/net` | Asks servers on the internet. |
 | `crates/bar` | Taskbar and dock. |
 | `crates/scenes` | Projects of Wallpaper Engine, their engine, and the Workshop. |
 | `crates/service` | Puts all of this together, and has the icon next to the clock. |
