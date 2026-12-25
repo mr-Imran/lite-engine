@@ -71,10 +71,12 @@ impl Colours {
             base
         };
         let [r, g, b] = look.accent.or(look.seen.filter(|_| look.follow == Follow::Wallpaper)).unwrap_or(system.accent).map(|part| f32::from(part) / 255.0);
-        let accent = Colour([r, g, b, 1.0]);
         let towards = if light { INK } else { WHITE };
-        // Text in the accent colour is moved away from the background until it can be read.
-        let readable = (0..=10).map(|step| accent.mix(towards, step as f32 / 10.0)).find(|colour| contrast(*colour, base.card) >= 4.5);
+        // The colour is moved away from the background until it can be told from it, or read as text.
+        // Windows does the same with a dark accent on dark windows.
+        let accent = Colour([r, g, b, 1.0]);
+        let away = |least: f32| (0..=20).map(|step| accent.mix(towards, step as f32 / 20.0)).find(|colour| contrast(*colour, base.card) >= least);
+        let (accent, readable) = (away(2.0).unwrap_or(accent), away(4.5));
         let on_accent = if contrast(WHITE, accent) >= 3.0 { WHITE } else { INK };
         Self { accent, accent_text: readable.unwrap_or(base.text), on_accent, ..base }
     }
@@ -99,6 +101,7 @@ mod tests {
                     assert!(contrast(colours.bad, back) >= 4.5 && contrast(colours.good, back) >= 4.5, "{theme:?}");
                 }
                 assert!(contrast(colours.accent_text, colours.card) >= 4.5, "{theme:?} {accent:?}");
+                assert!(contrast(colours.accent, colours.card) >= 2.0, "{theme:?} {accent:?}");
                 assert!(contrast(colours.on_accent, colours.accent) >= 3.0, "{theme:?} {accent:?}");
                 assert!(contrast(colours.text, colours.field) >= 7.0 && contrast(colours.dim, colours.field) >= 4.5, "{theme:?}");
             }

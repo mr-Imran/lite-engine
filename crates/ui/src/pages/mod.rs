@@ -57,6 +57,8 @@ pub(crate) fn dot(ui: &mut Ui, own: Id, line: &mut Area, name: &str, colour: Opt
     line.cut_left(8.0);
     let touch = ui.touch(own, &dot, Role::Choice, name, if chosen { "chosen" } else { "" });
     ui.paint.fill(&dot, 11.0, colour.map_or(c.field, |[r, g, b]| Colour([r, g, b, 255].map(|part| f32::from(part) / 255.0))));
+    // White is one of them, and so is the colour of the page.
+    ui.paint.frame(&dot, 11.0, 1.0, c.line);
     if !sign.is_empty() {
         ui.text(sign, Font::ICON.sized(11.0), &dot, c.text);
     }

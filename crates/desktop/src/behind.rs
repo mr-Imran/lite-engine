@@ -89,8 +89,10 @@ impl Place {
         let mut corner = POINT { x: area.left, y: area.top };
         unsafe {
             if GetParent(window).unwrap_or_default() != parent {
-                // Only a child stays there when the user asks for the desktop.
-                let look = GetWindowLongPtrW(window, GWL_STYLE) & !(WS_POPUP.0 as isize) | WS_CHILD.0 as isize;
+                // Only a child stays there when the user asks for the desktop. And only one that is disabled
+                // is never asked about the mouse: a window that merely says to be transparent can keep
+                // Windows asking in circles, which costs half a core.
+                let look = GetWindowLongPtrW(window, GWL_STYLE) & !(WS_POPUP.0 as isize) | (WS_CHILD | WS_DISABLED).0 as isize;
                 SetWindowLongPtrW(window, GWL_STYLE, look);
                 SetParent(window, Some(parent))?;
             }

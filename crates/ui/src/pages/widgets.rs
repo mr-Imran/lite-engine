@@ -14,7 +14,7 @@ use lite_style::motion::{LIFTED, PRESSED};
 use lite_widgets::weather::{self, Found};
 use lite_widgets::{family, format, formats, name, place as place_of, size, size_of, zones::CITIES, Family, Look as Glass, Now, GAP, KINDS, UNIT};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
 const SIDE: f32 = 320.0;
@@ -22,6 +22,8 @@ const SIDE: f32 = 320.0;
 const PULL: f32 = 5.0;
 /// At most so many; every one is a window.
 const MOST: usize = 24;
+/// A mouse that somebody has left lying there is no reason to move.
+const AWAKE: Duration = Duration::from_secs(8);
 /// How large the examples are.
 const SAMPLE: f32 = 0.74;
 const CARDS: [(Card, &str); 3] = [(Card::Glass, "Glass"), (Card::Solid, "Solid"), (Card::Nothing, "None")];
@@ -35,6 +37,8 @@ pub struct WidgetsPage {
     /// What is being pulled, and where in it the mouse has taken it.
     pull: Option<(usize, f32, f32)>,
     began: Instant,
+    /// Where the mouse is, and since when.
+    mouse: (Option<(f32, f32)>, Option<Instant>),
     /// Everything stands still until the mouse is on it, so an open window costs nothing.
     run: f64,
     town: String,
@@ -45,7 +49,7 @@ pub struct WidgetsPage {
 
 impl Default for WidgetsPage {
     fn default() -> Self {
-        Self { chosen: None, screen: 0, pull: None, began: Instant::now(), run: 0.0, town: String::new(), found: None, asks: None }
+        Self { chosen: None, screen: 0, pull: None, began: Instant::now(), mouse: (None, None), run: 0.0, town: String::new(), found: None, asks: None }
     }
 }
 
@@ -222,7 +226,11 @@ impl WidgetsPage {
                 None => ui.memory.toast("Open-Meteo does not answer. Is the internet there?", true),
             }
         }
-        let over = ui.input.mouse.is_some_and(|mouse| rest.has(mouse)) && !ui.blocked && ui.colours.system.moves;
+        if ui.input.mouse != self.mouse.0 {
+            self.mouse = (ui.input.mouse, Some(Instant::now()));
+        }
+        let awake = self.mouse.1.is_some_and(|moved| moved.elapsed() < AWAKE);
+        let over = awake && ui.input.mouse.is_some_and(|mouse| rest.has(mouse)) && !ui.blocked && ui.colours.system.moves;
         if over {
             self.run = self.began.elapsed().as_secs_f64();
         }
@@ -287,7 +295,10 @@ impl WidgetsPage {
             Area { x: work.right(), w: map.right() - work.right(), ..map },
         ] {
             if bar.w > 0.5 && bar.h > 0.5 {
-                ui.paint.fill(&bar, 0.0, Colour::hex(0x0B_0D_12).at(0.72));
+                // Only a part of the whole, so that the corners stay round.
+                ui.paint.clip(&bar);
+                ui.paint.fill(&map, 12.0, Colour::hex(0x0B_0D_12).at(0.72));
+                ui.paint.unclip();
             }
         }
         ui.paint.frame(&map, 12.0, 1.0, c.line);
@@ -517,6 +528,7 @@ impl WidgetsPage {
         }
         head.cut_left(6.0);
         let mut widget = shared.model.settings.widgets.items[chosen].clone();
+        let before = (format(&widget), widget.size);
         ui.text(name(widget.kind), Font::HEAD, &head, c.text);
         place.cut_top(12.0);
         sizes(ui, place, &mut widget);
@@ -534,6 +546,16 @@ impl WidgetsPage {
         place.cut_top(4.0);
         if let Some(size) = slide(ui, place, "Scale", f32::from(widget.size), (50.0, 250.0), 5.0) {
             widget.size = size as u16;
+        }
+        if before != (format(&widget), widget.size) {
+            // It grows to the right and down, and leaves alone what is on its left and above it.
+            if let Some(screen) = shared.model.screens.get(self.screen) {
+                let widgets = &shared.model.settings.widgets;
+                let area = |widget: &Widget| place_of(widget, &screen.work, screen.scale, widgets.grid);
+                let (old, new) = (area(&widgets.items[chosen]), area(&widget));
+                let moved = RECT { left: old.left, top: old.top, right: old.left + new.right - new.left, bottom: old.top + new.bottom - new.top };
+                put(&mut widget, &moved, &screen.work);
+            }
         }
         shared.model.settings.widgets.items[chosen] = widget;
         place.cut_top(10.0);
