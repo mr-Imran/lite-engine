@@ -1,5 +1,11 @@
 # What is new
 
+## 4.1.1
+
+- The window no longer crashes when a widget is added with a click.
+- The numbers on the taskbar, their panel, the glass, the islands and the dock have now been tried on
+  the real taskbar of Windows 10.
+
 ## 4.1.0
 
 **New**
