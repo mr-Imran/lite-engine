@@ -6,4 +6,5 @@ pub mod behind;
 pub mod screens;
 pub mod sight;
 pub mod sign_in;
+pub mod small;
 pub mod talk;

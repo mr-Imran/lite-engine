@@ -4,7 +4,7 @@
 //! the user has said so, and nothing is started that does not have the checksum GitHub has for it.
 
 use crate::hash::{hex, Hash};
-use crate::net;
+use lite_net as net;
 use lite_core::home::Home;
 use lite_core::release::{self, is_newer, Release, Setup};
 use lite_core::store::Sections;

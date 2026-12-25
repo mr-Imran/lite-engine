@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 # By name: folders with brackets in their path would be taken for patterns.
-members = ["crates/core", "crates/player", "crates/desktop", "crates/service", "crates/ui", "crates/app", "crates/bar", "crates/scenes", "crates/widgets", "crates/setup"]
+members = ["crates/core", "crates/player", "crates/desktop", "crates/service", "crates/ui", "crates/app", "crates/bar", "crates/scenes", "crates/widgets", "crates/net", "crates/sources", "crates/draw", "crates/monitor", "crates/style", "crates/setup"]
 
 [workspace.package]
-version = "4.0.0"
+version = "4.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-2.0-or-later"
@@ -13,12 +13,17 @@ repository = "https://github.com/mr-Imran/lite-engine"
 
 [workspace.dependencies]
 lite-bar = { path = "crates/bar" }
+lite-draw = { path = "crates/draw" }
 lite-core = { path = "crates/core" }
 lite-desktop = { path = "crates/desktop" }
+lite-monitor = { path = "crates/monitor" }
+lite-net = { path = "crates/net" }
 lite-player = { path = "crates/player" }
 lite-scenes = { path = "crates/scenes" }
 lite-setup = { path = "crates/setup" }
 lite-service = { path = "crates/service" }
+lite-sources = { path = "crates/sources" }
+lite-style = { path = "crates/style" }
 lite-ui = { path = "crates/ui" }
 lite-widgets = { path = "crates/widgets" }
 serde = { version = "1", features = ["derive"] }

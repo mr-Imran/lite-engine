@@ -10,10 +10,13 @@ pub mod dock;
 mod layout;
 pub mod options;
 mod owner;
+pub mod seat;
 mod shape;
 mod start_place;
 mod surface;
 mod win;
 
+pub use dock::Edge;
 pub use owner::Owner;
+pub use surface::Surface;
 pub use win::is_windows_11;

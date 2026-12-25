@@ -8,7 +8,6 @@ pub mod dialogs;
 pub mod hash;
 pub mod logo;
 mod model;
-mod net;
 mod outline;
 mod pages;
 pub mod paint;

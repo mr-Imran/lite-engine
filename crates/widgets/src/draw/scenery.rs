@@ -1,7 +1,8 @@
 //! The sky, how far the day is, and notes.
 
 use super::{chance, left, middle, right, View};
-use crate::canvas::{around, Canvas, Ink, Point, BLACK, WHITE};
+use lite_draw::{around, Canvas, Point};
+use super::{BLACK, Ink, WHITE};
 use std::f32::consts::PI;
 
 /// A cloud with a flat base; `size` is about a quarter of its width.
@@ -29,7 +30,7 @@ fn sky_at(hour: f32) -> (Ink, Ink) {
     let next = SKIES.iter().position(|(at, ..)| *at > hour).unwrap_or(SKIES.len() - 1).max(1);
     let (before, after) = (SKIES[next - 1], SKIES[next]);
     let share = (hour - before.0) / (after.0 - before.0);
-    (Ink::hex(before.1).mixed(Ink::hex(after.1), share), Ink::hex(before.2).mixed(Ink::hex(after.2), share))
+    (Ink::hex(before.1).mix(Ink::hex(after.1), share), Ink::hex(before.2).mix(Ink::hex(after.2), share))
 }
 
 /// The sky as it is at this hour, with the sun or the moon where it belongs.
@@ -37,7 +38,7 @@ pub(super) fn sky(on: &Canvas, v: &View) {
     const ROUND: f32 = 26.0;
     let hour = v.now.time.of_day() * 24.0;
     let (top, bottom) = sky_at(hour);
-    let solid = if v.has_card() { 0.35 + 0.65 * f32::from(v.widget.solid) / 100.0 } else { 0.0 };
+    let solid = if v.has_card() { 0.35 + 0.65 * v.solid } else { 0.0 };
     if v.has_card() {
         on.fall(v.all(), ROUND, top.at(solid), bottom.at(solid));
     }
@@ -67,7 +68,7 @@ pub(super) fn sky(on: &Canvas, v: &View) {
             on.dot((at.0 + x, at.1 + y), size, Ink::hex(0xD5_D0_B8));
         }
     }
-    let white = WHITE.mixed(bottom, 0.12 + 0.45 * night);
+    let white = WHITE.mix(bottom, 0.12 + 0.45 * night);
     cloud(on, (v.w * 0.80 + 10.0 * v.swing(23.0, 0.3), v.h * 0.56), 11.0, white.at(0.62));
     cloud(on, (v.w * 0.62 + 14.0 * v.swing(31.0, 0.0), v.h * 0.72), 15.0, white.at(0.88));
     let greeting = match hour {

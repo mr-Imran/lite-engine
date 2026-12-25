@@ -71,7 +71,7 @@ fn main() -> ExitCode {
         return lite_setup::remove(folder.into(), has("--quiet")).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
     }
     let done = if has(BACKGROUND) {
-        lite_service::run(home, || start(&[]))
+        lite_service::run(home, start)
     } else {
         lite_ui::run(home, has("--taskbar").then_some(Page::Taskbar), has("--quiet"), || start(&[BACKGROUND]))
     };

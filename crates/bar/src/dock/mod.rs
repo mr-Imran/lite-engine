@@ -18,7 +18,7 @@ mod screen;
 mod space;
 mod ui;
 
-pub(crate) use edge::Edge;
+pub use edge::Edge;
 pub(crate) use paint::Look;
 
 use std::path::PathBuf;

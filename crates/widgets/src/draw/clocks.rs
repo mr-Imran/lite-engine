@@ -1,9 +1,9 @@
 //! What time and what day it is.
 
 use super::{chance, middle, right, View};
-use crate::canvas::{around, Canvas, Ink, Point, BLACK, WHITE};
-use crate::now::days;
-use lite_core::settings::Card;
+use lite_draw::{around, Canvas, Point};
+use super::{BLACK, Ink, WHITE};
+use lite_sources::days;
 use std::f32::consts::{PI, TAU};
 
 fn below(v: &View, half: &str) -> String {
@@ -16,7 +16,7 @@ pub(super) fn aurora(on: &Canvas, v: &View) {
     v.card(on, ROUND);
     let lights = [0.0, 58.0, -62.0, 118.0].map(|by| v.colour.turned(by));
     if v.has_card() {
-        let strength = if v.widget.card == Card::Light { 0.42 } else { 0.60 };
+        let strength = if v.light { 0.42 } else { 0.60 };
         for (index, light) in lights.into_iter().enumerate() {
             let n = index as f64;
             let x = v.w * (0.14 + 0.24 * index as f32 + 0.15 * v.swing(11.0 + 3.0 * n, 0.21 * n));
@@ -94,7 +94,7 @@ pub(super) fn stars(on: &Canvas, v: &View) {
             on.line(from, to, 0.7 + 1.5 * near, light.at((depth * 1.5).min(0.92)));
         }
     }
-    if v.has_card() && v.widget.card != Card::Light {
+    if v.has_card() && !v.light {
         on.light(v.all(), ROUND - 1.0, c, (v.w * 0.36, v.h * 0.42), Ink::hex(0x05_06_0C).at(0.6));
     }
     let (time, half) = v.clock();

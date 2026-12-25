@@ -1,12 +1,11 @@
 //! Has the widgets on the desktop: a window for each, and one thread that paints them.
 
-use crate::canvas::Canvas;
-use crate::draw::{draw, needs, pace, size, Needs, Pace};
-use crate::gather::Sources;
-use crate::now::{Now, Time};
+use crate::draw::{draw, needs, pace, size, Pace};
 use lite_core::rules::Run;
 use lite_core::settings::{Widget, WidgetKind};
 use lite_desktop::behind::Place;
+use lite_draw::Canvas;
+use lite_sources::{Needs, Now, Sources, Time};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};

@@ -5,9 +5,13 @@ mod meters;
 mod music;
 mod scenery;
 
-use crate::canvas::{Canvas, Ink, Side, Spot, Type, BLACK, WHITE};
-use crate::now::Now;
+use lite_draw::{Canvas, Side, Spot, Type};
 use lite_core::settings::{Card, Widget, WidgetKind};
+use lite_sources::{Needs, Now};
+use lite_style::tokens::Colour as Ink;
+
+const WHITE: Ink = Ink::hex(0xFF_FF_FF);
+const BLACK: Ink = Ink::hex(0x00_00_00);
 
 /// All kinds in the order in which they are offered.
 pub const KINDS: [WidgetKind; 14] = [
@@ -35,15 +39,6 @@ pub(crate) enum Pace {
     Second,
     Minute,
     Never,
-}
-
-/// What a widget has to know besides the time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Needs {
-    pub(crate) loads: bool,
-    pub(crate) net: bool,
-    pub(crate) sound: bool,
-    pub(crate) song: bool,
 }
 
 struct About {
@@ -77,7 +72,7 @@ fn about(kind: WidgetKind) -> About {
         WidgetKind::Network => line("Network", (300.0, 128.0), Second, Second, Needs { net: true, ..none }, 0x5E_A0_FF, meters::network),
         WidgetKind::Spectrum => line("Spectrum", (380.0, 124.0), Moves(30), Never, Needs { sound: true, ..none }, 0x9B_5D_E5, music::spectrum),
         WidgetKind::Playing => line("Now playing", (340.0, 112.0), Second, Second, Needs { song: true, ..none }, 0x1D_B9_54, music::playing),
-        WidgetKind::Note => line("Note", (260.0, 150.0), Never, Never, none, 0xFF_D1_66, scenery::note),
+        _ => line("Note", (260.0, 150.0), Never, Never, none, 0xFF_D1_66, scenery::note),
     }
 }
 
@@ -106,13 +101,16 @@ pub(crate) fn needs(kind: WidgetKind) -> Needs {
 /// Paints the widget with its corner at 0, 0 in its size at 100 %.
 pub fn draw(on: &Canvas, widget: &Widget, now: &Now) {
     let about = about(widget.kind);
-    let colour = widget.colour.map_or(Ink::hex(about.colour), |rgb| Ink(rgb.map(|part| f32::from(part) / 255.0), 1.0));
-    let ink = if widget.card == Card::Light { Ink::hex(0x16_18_1D) } else { WHITE };
-    let view = View { w: about.size.0, h: about.size.1, ink, soft: ink.at(0.72), colour, widget, now };
+    let colour = widget.colour.map_or(Ink::hex(about.colour), |rgb| Ink::from(rgb));
+    let (light, solid) = (false, 0.85);
+    let ink = if light { Ink::hex(0x16_18_1D) } else { WHITE };
+    let view = View { light, solid, w: about.size.0, h: about.size.1, ink, soft: ink.at(0.72), colour, widget, now };
     (about.draw)(on, &view);
 }
 
 struct View<'a> {
+    light: bool,
+    solid: f32,
     w: f32,
     h: f32,
     ink: Ink,
@@ -128,20 +126,19 @@ impl View<'_> {
     }
 
     fn has_card(&self) -> bool {
-        self.widget.card != Card::Nothing
+        self.widget.card != Some(Card::Nothing)
     }
 
     /// The card behind everything else.
     fn card(&self, on: &Canvas, radius: f32) {
-        let solid = f32::from(self.widget.solid) / 100.0;
-        match self.widget.card {
+        let solid = self.solid;
+        match self.widget.card.unwrap_or_default() {
             Card::Glass => {
                 on.fall(self.all(), radius, Ink::hex(0x20_26_33).at(0.50 * solid), Ink::hex(0x0C_10_18).at(0.62 * solid));
                 on.fall(self.all(), radius, WHITE.at(0.14 * solid), WHITE.at(0.02 * solid));
                 on.frame((1.5, 1.5, self.w - 3.0, self.h - 3.0), radius - 0.5, 1.0, WHITE.at(0.20 * solid));
             }
-            Card::Dark => on.fill(self.all(), radius, Ink::hex(0x0F_12_19).at(0.90 * solid)),
-            Card::Light => on.fill(self.all(), radius, Ink::hex(0xF7_F8_FB).at(0.93 * solid)),
+            Card::Solid => on.fill(self.all(), radius, Ink::hex(0x0F_12_19)),
             Card::Nothing => {}
         }
     }
@@ -151,7 +148,7 @@ impl View<'_> {
         if !self.has_card() {
             let by = (how.0 / 34.0).clamp(0.7, 1.8);
             for (x, y, solid) in [(0.0, by, 0.42), (by, 0.0, 0.16), (-by, 0.0, 0.16), (0.0, 2.0 * by, 0.16)] {
-                on.text(text, how, (spot.0 + x, spot.1 + y, spot.2, spot.3), BLACK.at(solid * ink.1));
+                on.text(text, how, (spot.0 + x, spot.1 + y, spot.2, spot.3), BLACK.at(solid * ink.0[3]));
             }
         }
         on.text(text, how, spot, ink);
@@ -237,7 +234,7 @@ mod tests {
             let widget = Widget { twelve_hours, ..Widget::default() };
             let mut now = Now::default();
             (now.time.hour, now.time.minute) = (hour, 5);
-            View { w: 1.0, h: 1.0, ink: WHITE, soft: WHITE, colour: WHITE, widget: &widget, now: &now }.clock()
+            View { light: false, solid: 1.0, w: 1.0, h: 1.0, ink: WHITE, soft: WHITE, colour: WHITE, widget: &widget, now: &now }.clock()
         };
         assert_eq!(said(0, true), ("12:05".into(), "AM"));
         assert_eq!(said(13, true), ("1:05".into(), "PM"));

@@ -1,6 +1,5 @@
 //! Finds out what the widgets show. Only what is really on the desktop is asked for.
 
-use crate::draw::Needs;
 use crate::now::{Cover, Now, Song, Time, PAST};
 use crate::sound::Ear;
 use std::collections::HashMap;
@@ -21,6 +20,15 @@ use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GlobalM
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 
+/// What somebody wants to know besides the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    pub loads: bool,
+    pub net: bool,
+    pub sound: bool,
+    pub song: bool,
+}
+
 const SECOND: Duration = Duration::from_millis(990);
 
 fn number(time: FILETIME) -> u64 {
@@ -28,7 +36,7 @@ fn number(time: FILETIME) -> u64 {
 }
 
 #[derive(Default)]
-pub(crate) struct Sources {
+pub struct Sources {
     needs: Needs,
     ear: Ear,
     loads: Option<Loads>,
@@ -41,7 +49,7 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn set(&mut self, needs: Needs, now: &mut Now) {
+    pub fn set(&mut self, needs: Needs, now: &mut Now) {
         if needs == self.needs {
             return;
         }
@@ -62,12 +70,12 @@ impl Sources {
         }
     }
 
-    pub(crate) fn is_silent(&self) -> bool {
+    pub fn is_silent(&self) -> bool {
         self.ear.is_silent()
     }
 
     /// `hears` is false if nobody sees what would be heard.
-    pub(crate) fn refresh(&mut self, now: &mut Now, hears: bool) {
+    pub fn refresh(&mut self, now: &mut Now, hears: bool) {
         let at = Instant::now();
         let past = self.before.replace(at).map_or(Duration::ZERO, |before| at - before);
         now.time = Time::here();
@@ -113,7 +121,7 @@ impl Sources {
 }
 
 /// What all network cards have received and sent since Windows was started.
-fn octets() -> Option<(u64, u64)> {
+pub fn octets() -> Option<(u64, u64)> {
     unsafe {
         let mut table = std::ptr::null_mut();
         GetIfTable2(&mut table).ok().ok()?;
@@ -126,15 +134,22 @@ fn octets() -> Option<(u64, u64)> {
     }
 }
 
-struct Loads {
+/// How busy the processor, the memory and the graphics chip are.
+pub struct Loads {
     idle: u64,
     all: u64,
     cpu: f32,
     chip: Option<Chip>,
 }
 
+impl Default for Loads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Loads {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut loads = Self { idle: 0, all: 0, cpu: 0.0, chip: Chip::new().ok() };
         loads.processor();
         loads
@@ -152,7 +167,8 @@ impl Loads {
         }
     }
 
-    fn look(&mut self) -> [f32; 3] {
+    /// In percent.
+    pub fn look(&mut self) -> [f32; 3] {
         self.processor();
         let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         let _ = unsafe { GlobalMemoryStatusEx(&mut memory) };

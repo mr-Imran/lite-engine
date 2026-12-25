@@ -1,9 +1,9 @@
 //! How busy the computer is.
 
 use super::{chance, left, middle, right, View};
-use crate::canvas::{Canvas, Ink, Point, BLACK, WHITE};
-use crate::now::PAST;
-use lite_core::settings::Card;
+use lite_draw::{Canvas, Point};
+use super::{BLACK, Ink, WHITE};
+use lite_sources::PAST;
 use std::f32::consts::{PI, TAU};
 
 const LOADS: [&str; 3] = ["CPU", "Memory", "GPU"];
@@ -20,13 +20,13 @@ pub(super) fn liquid(on: &Canvas, v: &View) {
         bowl(on, v, c, 40.0, percent, colour(v.colour.turned(34.0 * index as f32), percent), index as u32 + 1);
         let shown = View { widget: v.widget, now: v.now, ..*v };
         on.text(&format!("{percent:.0} %"), middle(17.0, 600), (c.0 - 38.0, c.1 - 12.0 + 1.0, 76.0, 24.0), BLACK.at(0.35));
-        on.text(&format!("{percent:.0} %"), middle(17.0, 600), (c.0 - 38.0, c.1 - 12.0, 76.0, 24.0), if v.widget.card == Card::Light && percent < 45.0 { v.ink } else { WHITE });
+        on.text(&format!("{percent:.0} %"), middle(17.0, 600), (c.0 - 38.0, c.1 - 12.0, 76.0, 24.0), if v.light && percent < 45.0 { v.ink } else { WHITE });
         shown.text(on, name, middle(12.0, 400), (c.0 - 44.0, 104.0, 88.0, 18.0), v.soft);
     }
 }
 
 fn bowl(on: &Canvas, v: &View, c: Point, radius: f32, percent: f32, light: Ink, seed: u32) {
-    let deep = if v.widget.card == Card::Light { BLACK.at(0.07) } else { BLACK.at(0.30) };
+    let deep = if v.light { BLACK.at(0.07) } else { BLACK.at(0.30) };
     on.dot(c, radius, deep);
     let inner = radius - 3.0;
     let level = percent.clamp(0.0, 100.0) / 100.0;

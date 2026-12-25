@@ -19,7 +19,7 @@ const SIDE: f32 = 320.0;
 const PULL: f32 = 5.0;
 /// At most so many; every one is a window.
 const MOST: usize = 24;
-const CARDS: [(Card, &str); 4] = [(Card::Glass, "Glass"), (Card::Dark, "Dark"), (Card::Light, "Light"), (Card::Nothing, "None")];
+const CARDS: [(Card, &str); 3] = [(Card::Glass, "Glass"), (Card::Solid, "Solid"), (Card::Nothing, "None")];
 
 pub struct WidgetsPage {
     chosen: Option<usize>,
@@ -266,7 +266,7 @@ impl WidgetsPage {
         let widgets = &mut shared.model.settings.widgets;
         // The next one should look like the one before.
         let before = widgets.items.last().cloned().unwrap_or_default();
-        let mut new = Widget { kind, screen: screen.name.clone(), card: before.card, solid: before.solid, twelve_hours: before.twelve_hours, ..Widget::default() };
+        let mut new = Widget { kind, screen: screen.name.clone(), card: before.card, twelve_hours: before.twelve_hours, ..Widget::default() };
         (new.x, new.y) = free_place(&widgets.items, &new, &shared.model.screens, self.screen);
         widgets.items.push(new);
         widgets.active = true;
@@ -303,8 +303,8 @@ impl WidgetsPage {
             ui.field(id("widget text"), &place.cut_top(36.0), "", "What the note says", &mut widget.text, &clipboard());
             place.cut_top(8.0);
         }
-        if let Some(card) = ui.tabs(id("widget card"), &place.cut_top(34.0), &CARDS.map(|(_, name)| name), CARDS.iter().position(|(card, _)| *card == widget.card).unwrap_or(0)) {
-            widget.card = CARDS[card].0;
+        if let Some(card) = ui.tabs(id("widget card"), &place.cut_top(34.0), &CARDS.map(|(_, name)| name), CARDS.iter().position(|(card, _)| *card == widget.card.unwrap_or_default()).unwrap_or(0)) {
+            widget.card = Some(CARDS[card].0);
         }
         place.cut_top(6.0);
         let slide = |ui: &mut Ui, place: &mut Area, name: &str, value: f32, range: (f32, f32), step: f32| {
@@ -315,11 +315,6 @@ impl WidgetsPage {
         };
         if let Some(size) = slide(ui, place, "Size", f32::from(widget.size), (50.0, 250.0), 5.0) {
             widget.size = size as u16;
-        }
-        if widget.card != Card::Nothing {
-            if let Some(solid) = slide(ui, place, "Card", f32::from(widget.solid), (0.0, 100.0), 5.0) {
-                widget.solid = solid as u8;
-            }
         }
         place.cut_top(8.0);
         ui.text("Colour", Font::TEXT.sized(13.0), &place.cut_top(22.0), c.dim);

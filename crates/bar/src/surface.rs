@@ -8,14 +8,14 @@ use windows::Win32::Graphics::DirectWrite::{DWriteCreateFactory, IDWriteFactory,
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 
-pub(crate) struct Surface {
-    pub(crate) dc: HDC,
+pub struct Surface {
+    pub dc: HDC,
     picture: HBITMAP,
     before: HGDIOBJ,
 }
 
 impl Surface {
-    pub(crate) fn new(wide: i32, high: i32) -> Option<Self> {
+    pub fn new(wide: i32, high: i32) -> Option<Self> {
         let kind = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,

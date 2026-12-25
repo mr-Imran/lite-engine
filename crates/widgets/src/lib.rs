@@ -4,14 +4,10 @@
 //! window of Lite Engine show the same picture. [`Stage`] has them on the desktop. It has a thread of
 //! its own that sleeps until something is to be seen that was not there before.
 
-mod canvas;
 mod draw;
-mod gather;
-mod now;
-mod sound;
 mod stage;
 
-pub use canvas::Canvas;
 pub use draw::{draw, name, size, uses_text, KINDS};
-pub use now::{Cover, Now, Song, Time};
+pub use lite_draw::Canvas;
+pub use lite_sources::{Cover, Now, Song, Time};
 pub use stage::{Plan, Pose, Stage};

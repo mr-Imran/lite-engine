@@ -12,6 +12,7 @@ repository.workspace = true
 lite-bar.workspace = true
 lite-core.workspace = true
 lite-desktop.workspace = true
+lite-monitor.workspace = true
 lite-player.workspace = true
 lite-scenes.workspace = true
 lite-widgets.workspace = true

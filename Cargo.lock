@@ -74,7 +74,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lite-bar"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-core",
  "serde",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "lite-core"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -94,15 +94,25 @@ dependencies = [
 
 [[package]]
 name = "lite-desktop"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-core",
  "windows",
 ]
 
 [[package]]
+name = "lite-draw"
+version = "4.1.0"
+dependencies = [
+ "lite-sources",
+ "lite-style",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
 name = "lite-engine"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "embed-resource",
  "lite-bar",
@@ -114,8 +124,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lite-monitor"
+version = "4.1.0"
+dependencies = [
+ "lite-bar",
+ "lite-core",
+ "lite-draw",
+ "lite-sources",
+ "lite-style",
+ "windows",
+]
+
+[[package]]
+name = "lite-net"
+version = "4.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "lite-player"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-core",
  "windows",
@@ -124,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "lite-scenes"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "serde_json",
  "windows",
@@ -132,11 +161,12 @@ dependencies = [
 
 [[package]]
 name = "lite-service"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-bar",
  "lite-core",
  "lite-desktop",
+ "lite-monitor",
  "lite-player",
  "lite-scenes",
  "lite-widgets",
@@ -147,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "lite-setup"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "embed-resource",
  "lite-core",
@@ -157,12 +187,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lite-sources"
+version = "4.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "lite-style"
+version = "4.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "lite-ui"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-bar",
  "lite-core",
  "lite-desktop",
+ "lite-net",
  "lite-scenes",
  "lite-widgets",
  "qrcodegen",
@@ -175,10 +220,16 @@ dependencies = [
 
 [[package]]
 name = "lite-widgets"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "lite-core",
  "lite-desktop",
+ "lite-draw",
+ "lite-net",
+ "lite-sources",
+ "lite-style",
+ "serde",
+ "serde_json",
  "windows",
  "windows-core",
  "windows-numerics",

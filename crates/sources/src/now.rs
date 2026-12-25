@@ -32,24 +32,24 @@ impl Time {
     }
 
     /// How much of the day is over, from 0 to 1.
-    pub(crate) fn of_day(&self) -> f32 {
+    pub fn of_day(&self) -> f32 {
         let seconds = f32::from(self.hour) * 3600.0 + f32::from(self.minute) * 60.0 + f32::from(self.second);
         seconds / 86_400.0
     }
 
-    pub(crate) fn of_week(&self, monday_first: bool) -> f32 {
+    pub fn of_week(&self, monday_first: bool) -> f32 {
         let day = if monday_first { (self.weekday + 6) % 7 } else { self.weekday };
         (f32::from(day) + self.of_day()) / 7.0
     }
 
-    pub(crate) fn of_year(&self) -> f32 {
+    pub fn of_year(&self) -> f32 {
         let before: u16 = (1..self.month).map(|month| days(self.year, month)).sum();
         let all: u16 = (1..=12).map(|month| days(self.year, month)).sum();
         (f32::from(before + self.day.max(1) - 1) + self.of_day()) / f32::from(all)
     }
 }
 
-pub(crate) fn days(year: u16, month: u16) -> u16 {
+pub fn days(year: u16, month: u16) -> u16 {
     match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28,
@@ -78,9 +78,9 @@ pub struct Song {
     pub cover: Option<Arc<Cover>>,
 }
 
-pub(crate) const BANDS: usize = 28;
+pub const BANDS: usize = 28;
 /// How many seconds the graph of the network goes back.
-pub(crate) const PAST: usize = 60;
+pub const PAST: usize = 60;
 
 #[derive(Clone, Debug, Default)]
 pub struct Now {

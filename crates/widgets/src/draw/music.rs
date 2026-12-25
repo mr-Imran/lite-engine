@@ -1,8 +1,9 @@
 //! What can be heard.
 
 use super::{left, right, View};
-use crate::canvas::{Canvas, BLACK};
-use crate::now::BANDS;
+use lite_draw::{Canvas};
+use super::{BLACK};
+use lite_sources::BANDS;
 
 /// Bars from low to high, with their reflection.
 pub(super) fn spectrum(on: &Canvas, v: &View) {
@@ -16,7 +17,7 @@ pub(super) fn spectrum(on: &Canvas, v: &View) {
         if !v.has_card() {
             on.fill((x - 1.0, base - high - 1.0, one - 1.0, high + 2.0), 4.0, BLACK.at(0.22));
         }
-        on.fall((x, base - high, one - 3.0, high), 3.0, light, light.mixed(v.colour, 0.6).at(0.80));
+        on.fall((x, base - high, one - 3.0, high), 3.0, light, light.mix(v.colour, 0.6).at(0.80));
         on.fall((x, base + 3.0, one - 3.0, high * 0.28), 3.0, light.at(0.32), light.at(0.0));
     }
 }
@@ -37,10 +38,10 @@ pub(super) fn playing(on: &Canvas, v: &View) {
     match &song.cover {
         Some(cover) => on.cover(cover, picture, 14.0),
         None => {
-            on.fall(picture, 14.0, v.colour, v.colour.turned(50.0).mixed(BLACK, 0.3));
+            on.fall(picture, 14.0, v.colour, v.colour.turned(50.0).mix(BLACK, 0.3));
             // A note: two heads, two stems and a beam.
             let (x, y) = (picture.0 + picture.2 / 2.0, picture.1 + picture.3 / 2.0);
-            let ink = crate::canvas::WHITE.at(0.92);
+            let ink = super::WHITE.at(0.92);
             on.dot((x - 11.0, y + 12.0), 5.5, ink);
             on.dot((x + 9.0, y + 8.0), 5.5, ink);
             on.line((x - 7.0, y + 12.0), (x - 7.0, y - 12.0), 3.0, ink);

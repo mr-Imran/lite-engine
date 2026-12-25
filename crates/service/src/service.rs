@@ -16,6 +16,7 @@ use lite_desktop::behind::{self, Place};
 use lite_desktop::screens::{screens, Screen};
 use lite_desktop::sight::{look, Watch};
 use lite_desktop::talk::{self, Doing, Word};
+use lite_monitor::{Monitor, Plan as Numbers};
 use lite_player::Tell;
 use lite_scenes::engine::{Engine, Phase};
 use lite_scenes::steam;
@@ -53,6 +54,9 @@ const NOT_BEFORE: Duration = Duration::from_millis(150);
 /// How often to listen whether others make a sound; only while we do.
 const LISTEN: Duration = Duration::from_millis(1500);
 
+/// Opens the window of Lite Engine with these words.
+pub type Open = fn(&[&str]);
+
 struct Service {
     window: HWND,
     home: Home,
@@ -75,7 +79,8 @@ struct Service {
     failed: bool,
     tray: Tray,
     taskbar: Owner,
-    open: fn(),
+    monitor: Monitor,
+    open: Open,
 }
 
 thread_local! {
@@ -101,7 +106,7 @@ fn read(home: &Home) -> (Settings, Library) {
 }
 
 impl Service {
-    fn new(window: HWND, home: Home, open: fn()) -> Self {
+    fn new(window: HWND, home: Home, open: Open) -> Self {
         let (settings, library) = read(&home);
         let mut memory: Memory = Sections::load(&home.memory()).take("memory");
         let turn = Turn::new(&settings, &mut memory, seed(), Instant::now());
@@ -129,6 +134,7 @@ impl Service {
             failed: false,
             tray: Tray::new(window, TRAY),
             taskbar,
+            monitor: Monitor::new(move |_| open(&["--taskbar"])),
             open,
         }
     }
@@ -147,6 +153,13 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// The numbers on the taskbar. They have nothing to do with the wallpaper.
+    fn show_numbers(&mut self) {
+        let readout = &self.settings.readout;
+        let plan = readout.active.then(|| Numbers { readout: readout.clone(), unseen: LOCKED.get() || DARK.get() });
+        self.monitor.set(plan);
     }
 
     /// Files, screens or the time have changed: shows what is to be shown now.
@@ -190,6 +203,7 @@ impl Service {
     /// Looks at what is going on and tells the players if that changes anything.
     fn look(&mut self) {
         self.looked = Instant::now();
+        self.show_numbers();
         self.after(LATER, None);
         if self.walls.is_empty() && self.drawn.is_empty() && !self.has_widgets() {
             // Nothing runs that could be paused, so there is nothing to look out for.
@@ -378,15 +392,16 @@ impl Service {
 /// What the user has clicked in the menu. The service is not borrowed while the menu is open, since
 /// Windows goes on sending messages then.
 fn menu(at: POINT) {
-    let Some((tray, doing, turns)) = SERVICE.with_borrow(|service| {
+    let Some((tray, doing, turns, load)) = SERVICE.with_borrow(|service| {
         let service = service.as_ref()?;
-        Some((service.tray.for_menu(), service.doing(), service.settings.rotation.active))
+        Some((service.tray.for_menu(), service.doing(), service.settings.rotation.active, service.monitor.is_running()))
     }) else {
         return;
     };
-    let chosen = tray.menu(at, doing, turns);
+    let chosen = tray.menu(at, doing, turns, load);
     with(|service| match chosen {
-        Some(Choice::Open) => (service.open)(),
+        Some(Choice::Open) => (service.open)(&[]),
+        Some(Choice::Load) => service.monitor.toggle(),
         Some(Choice::Next) => service.step(true),
         Some(Choice::Back) => service.step(false),
         Some(Choice::Pause) => _ = service.hear(Word::Pause),
@@ -416,7 +431,7 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
         TRAY => match l.0 as u32 & 0xFFFF {
             WM_CONTEXTMENU => menu(POINT { x: (w.0 & 0xFFFF) as i16 as i32, y: (w.0 >> 16 & 0xFFFF) as i16 as i32 }),
             // With the mouse and with the keyboard.
-            SELECT | KEY_SELECT => with(|service| (service.open)()),
+            SELECT | KEY_SELECT => with(|service| (service.open)(&[])),
             _ => {}
         },
         talk::MESSAGE => {
@@ -463,7 +478,7 @@ fn explorer() -> u32 {
 }
 
 /// Runs until it is told to quit. `open` shows the window of Lite Engine.
-pub fn run(home: Home, open: fn()) -> Result<()> {
+pub fn run(home: Home, open: Open) -> Result<()> {
     unsafe {
         // Only one for every user who is signed in.
         let _only = CreateMutexW(None, true, w!("Local\\LiteEngineService"))?;
