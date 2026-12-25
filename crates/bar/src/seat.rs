@@ -43,7 +43,9 @@ fn ends() -> Option<(Ends, Seat)> {
     let symbols = part("TrayNotifyWnd")?;
     let end = edge.along(&rect_of(symbols)).0;
     let strip = if is_windows_11() { None } else { part("ReBarWindow32") };
-    let seat = Seat { bar: bar.window.0 as isize, area: bar.rect, screen, edge, scale: scale(bar.window), light: is_light() };
+    // Tests look at scalings that no screen here has.
+    let tried = std::env::var("LITE_ENGINE_SCALE").ok().and_then(|scale| scale.parse().ok()).filter(|_| only_tried());
+    let seat = Seat { bar: bar.window.0 as isize, area: bar.rect, screen, edge, scale: tried.unwrap_or_else(|| scale(bar.window)), light: is_light() };
     Some((Ends { bar: bar.window, strip, end }, seat))
 }
 

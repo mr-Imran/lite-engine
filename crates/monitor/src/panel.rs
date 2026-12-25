@@ -523,6 +523,15 @@ fn survey(window: isize, facts: Arc<Mutex<Option<Facts>>>, warmth: Arc<AtomicBoo
     std::thread::Builder::new().name("facts".into()).spawn(work).ok()
 }
 
+/// On a low screen with large letters there may not be room for the whole panel. Then it is a little
+/// smaller, so that nothing of it is cut off.
+fn fitting(seat: &Seat) -> f32 {
+    let (wide, high) = ((seat.screen.right - seat.screen.left) as f32, (seat.screen.bottom - seat.screen.top) as f32);
+    let taken = seat.edge.depth(&seat.area) as f32;
+    let (wide, high) = if seat.edge.upright() { (wide - taken, high) } else { (wide, high - taken) };
+    seat.scale.min(wide / (WIDE + 2.0 * GAP)).min(high / (HIGH + 2.0 * GAP)).max(0.5)
+}
+
 /// Where the window goes, and where the panel begins in it.
 fn place(seat: &Seat, system: bool) -> (RECT, Point) {
     let unit = |length: f32| (length * seat.scale).round() as i32;
@@ -574,7 +583,8 @@ pub fn show(keeper: isize, start: Start) -> Result<()> {
         let Some(letter) = first_letter(window, keeper) else {
             return Err(E_ABORT.into());
         };
-        let Letter { known, seat, fahrenheit } = *letter;
+        let Letter { known, mut seat, fahrenheit } = *letter;
+        seat.scale = fitting(&seat);
         let (area, corner) = place(&seat, system);
         let windows = System::now();
         dark(window, !windows.light);
@@ -667,5 +677,43 @@ pub fn show(keeper: isize, start: Start) -> Result<()> {
             let _ = asker.join();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(edge: Edge, scale: f32, (wide, high): (i32, i32)) -> Seat {
+        let deep = (40.0 * scale) as i32;
+        let area = match edge {
+            Edge::Bottom => RECT { left: wide - 500, top: high - deep, right: wide - 300, bottom: high },
+            Edge::Top => RECT { left: wide - 500, top: 0, right: wide - 300, bottom: deep },
+            Edge::Left => RECT { left: 0, top: high - 400, right: deep, bottom: high - 300 },
+            Edge::Right => RECT { left: wide - deep, top: high - 400, right: wide, bottom: high - 300 },
+        };
+        // A second screen to the left of the main one.
+        let by = |area: RECT| RECT { left: area.left - wide, right: area.right - wide, ..area };
+        Seat { bar: 0, area: by(area), screen: by(RECT { left: 0, top: 0, right: wide, bottom: high }), edge, scale, light: false }
+    }
+
+    #[test]
+    fn the_whole_panel_is_on_the_screen_and_beside_the_taskbar() {
+        for edge in [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom] {
+            for (scale, size) in [(1.0, (1920, 1080)), (1.25, (1366, 768)), (2.0, (3840, 2160)), (2.0, (1920, 1080)), (1.5, (1280, 720))] {
+                let mut seat = seat(edge, scale, size);
+                seat.scale = fitting(&seat);
+                let (panel, _) = place(&seat, true);
+                let (screen, bar) = (seat.screen, seat.area);
+                let inside = panel.left >= screen.left && panel.top >= screen.top && panel.right <= screen.right && panel.bottom <= screen.bottom;
+                let beside = match edge {
+                    Edge::Bottom => panel.bottom < bar.top,
+                    Edge::Top => panel.top > bar.bottom,
+                    Edge::Left => panel.left > bar.right,
+                    Edge::Right => panel.right < bar.left,
+                };
+                assert!(inside && beside, "{edge:?} {scale} {size:?}: {panel:?}");
+            }
+        }
     }
 }
