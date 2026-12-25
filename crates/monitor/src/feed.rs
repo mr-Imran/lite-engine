@@ -30,6 +30,11 @@ impl Ring {
         self.count = (self.count + 1).min(PAST);
     }
 
+    /// How many of them were measured.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
     pub fn last(&self) -> f32 {
         if self.count == 0 { 0.0 } else { self.values[(self.next + PAST - 1) % PAST] }
     }

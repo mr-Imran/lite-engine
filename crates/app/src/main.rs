@@ -1,6 +1,6 @@
-//! Lite Engine is one program with two faces: without words it opens the window, and with
-//! `--background` it is the service that shows the wallpaper. They are separate processes, so the
-//! window costs nothing while it is closed.
+//! Lite Engine is one program with three faces: without words it opens the window, with `--background`
+//! it is the service that shows the wallpaper, and with `--load` the panel that opens from the taskbar.
+//! They are separate processes, so the window and the panel cost nothing while they are closed.
 
 #![windows_subsystem = "windows"]
 
@@ -64,6 +64,12 @@ fn main() -> ExitCode {
         }
     }
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if let [load, keeper] = words.as_slice() {
+        if load == lite_monitor::LOAD {
+            let shown = keeper.parse().is_ok_and(|keeper| lite_monitor::show(keeper, start).is_ok());
+            return if shown { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+    }
     if has(REMOVE) {
         return remove_by_copy(has("--quiet")).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
     }

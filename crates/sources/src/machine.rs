@@ -152,17 +152,36 @@ struct Chip {
     memory: u64,
 }
 
-/// Their handles have to be given back with [`close`].
-fn chips() -> Vec<Chip> {
+/// Everything that Windows can draw with. Their handles have to be given back with [`close`].
+fn adapters() -> Vec<D3DKMT_ADAPTERINFO> {
     let mut all = [D3DKMT_ADAPTERINFO::default(); 16];
     let mut about = D3DKMT_ENUMADAPTERS2 { NumAdapters: all.len() as u32, pAdapters: all.as_mut_ptr() };
-    if unsafe { D3DKMTEnumAdapters2(&mut about) }.is_err() {
-        return Vec::new();
-    }
-    let known = all[..about.NumAdapters as usize].iter().filter_map(|one| {
-        let (mut name, mut kind, mut size) = (D3DKMT_ADAPTERREGISTRYINFO::default(), 0u32, D3DKMT_SEGMENTSIZEINFO::default());
-        // Bit 2 is for what only the processor calculates, bit 5 for a chip that is a part of it.
-        let real = tell(one.hAdapter, KMTQAITYPE_ADAPTERTYPE, &mut kind) && kind & 0b100 == 0;
+    let known = unsafe { D3DKMTEnumAdapters2(&mut about) }.is_ok();
+    all[..if known { about.NumAdapters as usize } else { 0 }].to_vec()
+}
+
+/// Bit 2 is for what only the processor calculates, bit 5 for a chip that is a part of it.
+fn adapter_kind(adapter: &D3DKMT_ADAPTERINFO) -> Option<u32> {
+    let mut kind = 0u32;
+    tell(adapter.hAdapter, KMTQAITYPE_ADAPTERTYPE, &mut kind).then_some(kind)
+}
+
+/// How the counters of Windows call those that are no chips: the processor does their work.
+pub(crate) fn imitations() -> Vec<String> {
+    let all = adapters().into_iter().filter_map(|one| {
+        let kind = adapter_kind(&one);
+        close(one.hAdapter);
+        kind.filter(|kind| kind & 0b100 != 0).map(|_| format!("luid_0x{:08X}_0x{:08X}_", one.AdapterLuid.HighPart, one.AdapterLuid.LowPart))
+    });
+    all.collect()
+}
+
+/// Their handles have to be given back with [`close`].
+fn chips() -> Vec<Chip> {
+    let known = adapters().into_iter().filter_map(|one| {
+        let (mut name, mut size) = (D3DKMT_ADAPTERREGISTRYINFO::default(), D3DKMT_SEGMENTSIZEINFO::default());
+        let kind = adapter_kind(&one).unwrap_or(0b100);
+        let real = kind & 0b100 == 0;
         if !real || !tell(one.hAdapter, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut name) {
             close(one.hAdapter);
             return None;

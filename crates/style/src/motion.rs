@@ -210,6 +210,11 @@ impl Tween {
         self.state(line.now).0
     }
 
+    /// The value for this frame, for something that does not need every frame that a screen can show.
+    pub fn peek(&self, line: &Timeline) -> f32 {
+        self.state(line.now).0
+    }
+
     pub fn is_done(&self, line: &Timeline) -> bool {
         line.now - self.began >= f64::from(self.seconds)
     }

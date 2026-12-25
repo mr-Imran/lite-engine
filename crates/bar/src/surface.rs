@@ -12,6 +12,8 @@ pub struct Surface {
     pub dc: HDC,
     picture: HBITMAP,
     before: HGDIOBJ,
+    pixels: *mut u32,
+    count: usize,
 }
 
 impl Surface {
@@ -35,8 +37,18 @@ impl Surface {
                 let _ = DeleteDC(dc);
                 return None;
             };
-            Some(Self { dc, picture, before: SelectObject(dc, picture.into()) })
+            let count = wide.max(1) as usize * high.max(1) as usize;
+            Some(Self { dc, picture, before: SelectObject(dc, picture.into()), pixels: pixels.cast(), count })
         }
+    }
+}
+
+impl Surface {
+    /// Row by row from the top, with the colours already multiplied.
+    pub fn pixels(&mut self) -> &mut [u32] {
+        // What was drawn before has to be there.
+        let _ = unsafe { GdiFlush() };
+        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.count) }
     }
 }
 

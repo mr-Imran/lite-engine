@@ -125,6 +125,7 @@ dependencies = [
  "embed-resource",
  "lite-bar",
  "lite-core",
+ "lite-monitor",
  "lite-service",
  "lite-setup",
  "lite-ui",

@@ -134,7 +134,7 @@ impl Service {
             failed: false,
             tray: Tray::new(window, TRAY),
             taskbar,
-            monitor: Monitor::new(move |_| open(&["--taskbar"])),
+            monitor: Monitor::new(open),
             open,
         }
     }

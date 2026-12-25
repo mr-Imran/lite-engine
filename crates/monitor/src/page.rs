@@ -118,7 +118,12 @@ pub struct Page {
     told: Tween,
     pub fahrenheit: bool,
     arrived: Option<Instant>,
-    glides: bool,
+    gliding: [Option<Glide>; 5],
+    /// Numbers are on their way to other ones.
+    counts: bool,
+    /// The colour of the card that is being painted, and where it is.
+    ground: Colour,
+    card_at: Point,
 }
 
 const URGENT: [Metric; 4] = [Metric::Processor, Metric::Memory, Metric::Disk, Metric::Heat];
@@ -129,6 +134,23 @@ fn urgent(metric: Metric) -> Option<usize> {
 
 fn has((x, y, w, h): Spot, at: Point) -> bool {
     at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
+}
+
+/// How often a number is written while it is on its way.
+const COUNTING: Duration = Duration::from_millis(33);
+
+/// A graph that glides, for the frames in which nothing else changes.
+#[derive(Clone, Copy)]
+struct Glide {
+    which: usize,
+    /// In the card, and where that is.
+    spot: Spot,
+    card: Point,
+    pixels: [i32; 4],
+    ink: Colour,
+    /// The colour of the card under it, and whether there are lines to read the value from.
+    ground: Colour,
+    lines: bool,
 }
 
 /// The next larger number of bytes that is easy to read: 1, 2 or 5 with zeros, in the unit in which it
@@ -177,7 +199,10 @@ impl Page {
             told: Tween::at(0.0),
             fahrenheit,
             arrived: None,
-            glides: false,
+            gliding: [None; 5],
+            counts: false,
+            ground: palette.card,
+            card_at: (0.0, 0.0),
         };
         page.seen[0].jump(1.0);
         for (index, card) in page.cards.iter_mut().enumerate() {
@@ -394,12 +419,20 @@ impl Page {
     /// For how long the picture is still right if nothing else happens: a graph that moves by less
     /// than a quarter of a pixel looks the same. `None` if it stands still.
     pub fn glides(&self, scale: f32) -> Option<Duration> {
-        let arrived = self.arrived.filter(|_| self.glides && self.line.moves)?;
+        let arrived = self.arrived.filter(|_| self.gliding[0].is_some() && self.line.moves)?;
         (arrived.elapsed().as_secs_f32() < CADENCE).then(|| Duration::from_secs_f32((0.25 * SEEN / (INNER * scale)).min(0.1)))
     }
 
     fn value(&mut self, value: Value) -> f32 {
-        self.values[value as usize].get(&mut self.line)
+        let value = &self.values[value as usize];
+        self.counts |= !value.is_done(&self.line);
+        value.peek(&self.line)
+    }
+
+    /// Digits that change more often than this cannot be told apart, so numbers do not need every frame
+    /// of the screen.
+    pub fn counts(&self) -> Option<Duration> {
+        self.counts.then_some(COUNTING)
     }
 
     fn ink(&mut self, metric: Metric) -> Colour {
@@ -417,7 +450,7 @@ impl Page {
     pub fn frame(&mut self, on: &Canvas, known: &Known, facts: Option<&Facts>) {
         let by = self.look.get(&mut self.line);
         self.palette = self.from.mix(&self.to, by);
-        (self.count, self.glides) = (0, false);
+        (self.count, self.gliding, self.counts) = (0, [None; 5], false);
         if self.tabs[0].2 == 0.0 {
             self.lay_tabs(on);
         }
@@ -519,6 +552,7 @@ impl Page {
                 on.fill(spot, radius::CARD, ink.at(0.12 * strong));
                 on.edge(spot, radius::CARD, ink.at(0.8 * strong));
             }
+            (self.ground, self.card_at) = (c.card.mix(c.card_hover, hover), (spot.0, spot.1));
             on.moved(1.0, 1.0, (0.0, 0.0), (spot.0, spot.1), || draw(self, on, all(spot)));
         });
     }
@@ -545,7 +579,8 @@ impl Page {
     }
 
     /// The last minute of `ring`, gliding to the left until the next value comes.
-    fn graph(&mut self, on: &Canvas, which: usize, known: &Known, ring: &Ring, top: f32, spot: Spot, ink: Colour) {
+    #[allow(clippy::too_many_arguments)]
+    fn graph(&mut self, on: &Canvas, which: usize, known: &Known, ring: &Ring, top: f32, spot: Spot, ink: Colour, lines: bool) {
         let size = all(spot);
         let step = size.0 / SEEN;
         let first = PAST - (known.number as usize).min(PAST);
@@ -553,12 +588,47 @@ impl Page {
         if graph.is_old(known.number, top, size) {
             graph.make(on, ring.iter().skip(first), known.number, top, step, size);
         }
+        let glide = Glide { which, spot, card: self.card_at, pixels: on.pixels(spot), ink, ground: self.ground, lines };
+        if let Some(free) = self.gliding.iter_mut().find(|glide| glide.is_none()) {
+            *free = Some(glide);
+        }
+        self.glide(on, &glide, known);
+    }
+
+    fn glide(&self, on: &Canvas, glide: &Glide, known: &Known) {
+        let Glide { which, spot, ink, .. } = *glide;
+        if glide.lines {
+            let pixel = 1.0 / on.scale();
+            for part in [0.0, 0.5, 1.0] {
+                on.fill((spot.0, spot.1 + part * (spot.3 - pixel), spot.2, pixel), 0.0, self.palette.edge);
+            }
+        }
         let past = self.arrived.map_or(CADENCE, |arrived| arrived.elapsed().as_secs_f32());
         let gone = if self.line.moves { (past / CADENCE).min(1.0) } else { 1.0 };
-        self.glides = true;
+        let first = PAST - (known.number as usize).min(PAST);
         // The newest value comes in from the right, so two more are kept on the left.
         let before = (PAST - 1) as f32 - SEEN;
-        on.graph(&self.graphs[which], spot, (before - 1.0 + gone - first as f32) * step, ink);
+        on.graph(&self.graphs[which], spot, (before - 1.0 + gone - first as f32) * (spot.2 / SEEN), ink);
+    }
+
+    /// The parts of the panel in which graphs glide, in pixels. Two can be in the same.
+    pub fn moving_parts(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        let all = || self.gliding.iter().flatten().map(|glide| glide.pixels);
+        all().enumerate().filter(move |(index, part)| !all().take(*index).any(|before| before == *part)).map(|(_, part)| part)
+    }
+
+    /// Paints one of these parts again, on the bare ground of the panel. Everything else is as it was.
+    pub fn move_part(&self, on: &Canvas, part: [i32; 4], known: &Known) {
+        let mut is_first = true;
+        for glide in self.gliding.iter().flatten().filter(|glide| glide.pixels == part) {
+            on.moved(1.0, 1.0, (0.0, 0.0), glide.card, || {
+                if std::mem::take(&mut is_first) {
+                    let (x, y, w, h) = glide.spot;
+                    on.fill((x - 2.0, y - 2.0, w + 4.0, h + 4.0), 0.0, glide.ground);
+                }
+                self.glide(on, glide, known);
+            });
+        }
     }
 
     /// Stands where something will be written in a moment.
@@ -613,7 +683,7 @@ impl Page {
                 on.text(name, left(letters::LABEL), (pad, space::S, w - 2.0 * pad, 16.0), page.palette.muted);
                 let (ink, hue) = (page.ink(metric), page.hue(metric));
                 page.percent(on, value, letters::VALUE, (pad, 26.0, w, 32.0), ink);
-                page.graph(on, index, known, known.ring(metric), 100.0, (pad, 64.0, w - 2.0 * pad, 40.0), hue);
+                page.graph(on, index, known, known.ring(metric), 100.0, (pad, 64.0, w - 2.0 * pad, 40.0), hue, false);
             });
         }
         self.traffic(on, 3, (x, TOP + 120.0, INNER, 128.0), None, known, "Network", Metric::Network, NET, [(Value::Down, "Download"), (Value::Up, "Upload")]);
@@ -663,7 +733,7 @@ impl Page {
             let rings = if scale == NET { [&known.down, &known.up] } else { [&known.read, &known.write] };
             let place = (148.0, 30.0, w - 148.0 - pad, h - 30.0 - pad);
             for (index, ring) in rings.into_iter().enumerate().rev() {
-                page.graph(on, 3 + 2 * scale + index, known, ring, top, place, hue.at(if index == 0 { 1.0 } else { 0.5 }));
+                page.graph(on, 3 + 2 * scale + index, known, ring, top, place, hue.at(if index == 0 { 1.0 } else { 0.5 }), false);
             }
             let row = (h - 32.0) / 2.0;
             for (index, (value, name)) in both.into_iter().enumerate() {
@@ -714,11 +784,7 @@ impl Page {
             };
             on.text(caption, right(letters::LABEL), (pad, 12.0, w - 2.0 * pad, 16.0), c.muted);
             on.number(&end, right(letters::LABEL), (pad, 40.0, w - 2.0 * pad, 16.0), c.muted);
-            let pixel = 1.0 / on.scale();
-            for part in [0.0, 0.5, 1.0] {
-                on.fill((place.0, place.1 + part * (place.3 - pixel), place.2, pixel), 0.0, c.edge);
-            }
-            page.graph(on, which, known, known.ring(metric), 100.0, place, hue);
+            page.graph(on, which, known, known.ring(metric), 100.0, place, hue, true);
             on.text("A minute ago", left(letters::LABEL), (pad, 202.0, 200.0, 16.0), c.muted);
             on.text("Now", right(letters::LABEL), (pad, 202.0, w - 2.0 * pad, 16.0), c.muted);
         });

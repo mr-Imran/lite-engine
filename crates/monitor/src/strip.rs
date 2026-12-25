@@ -4,8 +4,9 @@
 //! has to wait for this thread when somebody clicks there, so nothing here may take long.
 
 use crate::feed::{Feed, Known};
+use crate::letter::Letter;
 use crate::panel;
-use crate::readout;
+use crate::readout::{self, Look, Sheet};
 use lite_bar::seat::{self, Seat};
 use lite_bar::Surface;
 use lite_core::settings::Readout;
@@ -14,7 +15,6 @@ use lite_style::motion::{Timeline, Tween, HOVER, PRESS};
 use lite_style::system::System;
 use lite_style::tokens::Palette;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -38,16 +39,21 @@ const KEEPER: PCWSTR = w!("LiteEngineMonitor");
 const CHANGED: u32 = WM_APP + 1;
 const TOGGLE: u32 = WM_APP + 2;
 const END: u32 = WM_APP + 3;
+/// The panel says that it is there, and that it is gone.
+pub(crate) const HELLO: u32 = WM_APP + 4;
+pub(crate) const CLOSED: u32 = WM_APP + 5;
 
 const TICK: usize = 1;
 const FRAME: usize = 2;
 const SECOND: u32 = 1000;
 
-/// What the panel wants from the rest of the program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    Settings,
-}
+/// The word that starts the program as a panel. After it comes the number of the window that asks.
+pub const LOAD: &str = "--load";
+/// So long a panel may take until it says that it is there.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Starts this program with these words, on its own.
+pub type Start = fn(&[&str]);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -56,14 +62,7 @@ pub struct Plan {
     pub unseen: bool,
 }
 
-/// What the threads know together.
-pub(crate) struct Shared {
-    plan: Mutex<Option<Plan>>,
-    pub(crate) known: Mutex<Known>,
-    /// The window of the panel, or 0.
-    pub(crate) panel: AtomicIsize,
-    pub(crate) ask: Box<dyn Fn(Ask) + Send + Sync>,
-}
+type Shared = Mutex<Option<Plan>>;
 
 pub(crate) fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
@@ -72,14 +71,13 @@ pub(crate) fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Without a plan there is no thread.
 pub struct Monitor {
     shared: Arc<Shared>,
+    start: Start,
     running: Option<(isize, JoinHandle<()>)>,
 }
 
 impl Monitor {
-    /// `ask` is called on the thread of the panel.
-    pub fn new(ask: impl Fn(Ask) + Send + Sync + 'static) -> Self {
-        let shared = Shared { plan: Mutex::default(), known: Mutex::default(), panel: AtomicIsize::new(0), ask: Box::new(ask) };
-        Self { shared: Arc::new(shared), running: None }
+    pub fn new(start: Start) -> Self {
+        Self { shared: Arc::default(), start, running: None }
     }
 
     pub fn set(&mut self, plan: Option<Plan>) {
@@ -87,13 +85,13 @@ impl Monitor {
             self.end();
             return;
         }
-        if std::mem::replace(&mut *lock(&self.shared.plan), plan.clone()) == plan && self.running.is_some() {
+        if std::mem::replace(&mut *lock(&self.shared), plan.clone()) == plan && self.running.is_some() {
             return;
         }
         if self.running.is_none() {
             let (say, hear) = mpsc::channel();
-            let shared = self.shared.clone();
-            let thread = std::thread::Builder::new().name("readout".into()).spawn(move || run(&shared, &say));
+            let (shared, start) = (self.shared.clone(), self.start);
+            let thread = std::thread::Builder::new().name("readout".into()).spawn(move || run(shared, start, &say));
             self.running = thread.ok().and_then(|thread| Some((hear.recv().ok()?, thread)));
         } else {
             self.say(CHANGED);
@@ -133,13 +131,21 @@ impl Drop for Monitor {
 /// go on sleeping.
 struct Picture {
     surface: Surface,
-    target: ID2D1DCRenderTarget,
-    canvas: Canvas,
     size: (i32, i32),
+    /// Only there while the pointer is, or when there is something that was never painted before.
+    painter: Option<(ID2D1DCRenderTarget, Canvas)>,
+    sheet: Option<Sheet>,
 }
 
 impl Picture {
-    fn new(size: (i32, i32), scale: f32) -> Result<Self> {
+    fn new(size: (i32, i32)) -> Option<Self> {
+        Some(Self { surface: Surface::new(size.0, size.1)?, size, painter: None, sheet: None })
+    }
+
+    fn painter(&mut self, scale: f32) -> Result<(ID2D1DCRenderTarget, Canvas)> {
+        if let Some(painter) = self.painter.take() {
+            return Ok(painter);
+        }
         let about = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -151,19 +157,45 @@ impl Picture {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let target = factory.CreateDCRenderTarget(&about)?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let surface = Surface::new(size.0, size.1).ok_or(E_OUTOFMEMORY)?;
-            target.BindDC(surface.dc, &RECT { left: 0, top: 0, right: size.0, bottom: size.1 })?;
-            Ok(Self { surface, canvas: Canvas::new(&target.cast()?)?, target, size })
+            target.BindDC(self.surface.dc, &RECT { left: 0, top: 0, right: self.size.0, bottom: self.size.1 })?;
+            Ok((target.clone(), Canvas::new(&target.cast()?)?))
         }
     }
 
-    fn show(&self, window: HWND, draw: impl FnOnce(&Canvas)) -> Result<()> {
+    fn paint((target, canvas): &(ID2D1DCRenderTarget, Canvas), draw: impl FnOnce(&Canvas)) -> Result<()> {
         unsafe {
-            self.target.BeginDraw();
+            target.BeginDraw();
             // Not quite nothing, since clicks go through where there is nothing.
-            self.target.Clear(Some(&D2D1_COLOR_F { a: 0.004, ..Default::default() }));
-            draw(&self.canvas);
-            self.target.EndDraw(None, None)?;
+            target.Clear(Some(&D2D1_COLOR_F { a: 0.004, ..Default::default() }));
+            draw(canvas);
+            target.EndDraw(None, None)
+        }
+    }
+
+    /// The pointer is on it, so it is painted as it is in this moment.
+    fn paint_live(&mut self, scale: f32, draw: impl FnOnce(&Canvas)) -> Result<()> {
+        let painter = self.painter(scale)?;
+        Self::paint(&painter, draw)?;
+        self.painter = Some(painter);
+        Ok(())
+    }
+
+    /// Only digits have changed, if anything.
+    fn paint_digits(&mut self, look: Look, known: &Known) -> Result<()> {
+        if self.sheet.as_ref().is_none_or(|sheet| sheet.look != look) {
+            let painter = self.painter(look.scale)?;
+            self.sheet = Sheet::new(look, &painter.1, |draw| {
+                Self::paint(&painter, draw).ok()?;
+                Some(self.surface.pixels().to_vec())
+            });
+        }
+        self.painter = None;
+        self.sheet.as_ref().ok_or(E_FAIL)?.show(known, self.surface.pixels());
+        Ok(())
+    }
+
+    fn show(&self, window: HWND) -> Result<()> {
+        unsafe {
             let size = SIZE { cx: self.size.0, cy: self.size.1 };
             let mix = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
             UpdateLayeredWindow(window, None, None, Some(&size), Some(self.surface.dc), Some(&POINT::default()), COLORREF(0), Some(&mix), ULW_ALPHA)
@@ -186,6 +218,10 @@ struct Strip {
     press: Tween,
     /// What was painted last.
     drawn: Option<[u64; 4]>,
+    start: Start,
+    panel: Option<HWND>,
+    /// When a panel was started that has not said anything yet.
+    asked: Option<Instant>,
     /// The panel was open when the button went down. The click has closed it already then.
     was_open: bool,
     closed: Instant,
@@ -219,8 +255,8 @@ fn is_full(screen: &RECT) -> bool {
 }
 
 impl Strip {
-    fn new(shared: Arc<Shared>, keeper: HWND) -> Option<Self> {
-        let plan = lock(&shared.plan).clone()?;
+    fn new(shared: Arc<Shared>, start: Start, keeper: HWND) -> Option<Self> {
+        let plan = lock(&shared).clone()?;
         let mut strip = Self {
             shared,
             keeper,
@@ -234,6 +270,9 @@ impl Strip {
             hover: Tween::at(0.0),
             press: Tween::at(0.0),
             drawn: None,
+            start,
+            panel: None,
+            asked: None,
             was_open: false,
             closed: Instant::now(),
         };
@@ -267,7 +306,7 @@ impl Strip {
     }
 
     fn change(&mut self) {
-        let plan = lock(&self.shared.plan).clone();
+        let plan = lock(&self.shared).clone();
         if let Some(plan) = plan {
             self.plan = plan;
             self.look_at_windows();
@@ -278,17 +317,26 @@ impl Strip {
 
     fn tick(&mut self) {
         self.feed.look();
-        *lock(&self.shared.known) = self.feed.known;
-        let panel = self.panel();
-        if panel != 0 {
-            let _ = unsafe { PostMessageW(Some(HWND(panel as *mut _)), panel::NEWS, WPARAM(0), LPARAM(0)) };
-        }
+        self.write();
         self.settle();
         self.paint();
     }
 
-    fn panel(&self) -> isize {
-        self.shared.panel.load(Ordering::Acquire)
+    /// Tells the panel everything there is to know.
+    fn write(&mut self) {
+        // It may have ended without a word.
+        self.panel = self.panel.filter(|panel| unsafe { IsWindow(Some(*panel)) }.as_bool());
+        let (Some(panel), Some((_, seat))) = (self.panel, self.window) else {
+            return;
+        };
+        let letter = Letter { known: self.feed.known, seat, fahrenheit: self.plan.readout.fahrenheit }.write();
+        let about = COPYDATASTRUCT { dwData: 0, cbData: size_of_val(letter.as_slice()) as u32, lpData: letter.as_ptr().cast_mut().cast() };
+        // The taskbar waits for us, so we do not wait for a panel that hangs.
+        unsafe { SendMessageTimeoutW(panel, WM_COPYDATA, WPARAM(self.keeper.0 as usize), LPARAM((&raw const about) as isize), SMTO_ABORTIFHUNG, 100, None) };
+    }
+
+    fn say_to_panel(&self, what: u32) -> bool {
+        self.panel.is_some_and(|panel| unsafe { PostMessageW(Some(panel), what, WPARAM(0), LPARAM(0)) }.is_ok())
     }
 
     /// Keeps the window where there is room for it. The taskbar may have changed, or be another one.
@@ -323,7 +371,7 @@ impl Strip {
             let _ = SetWindowPos(window, Some(HWND_TOP), corner.x, corner.y, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         if self.picture.as_ref().is_none_or(|picture| picture.size != size) || known.is_none_or(|(_, before)| before.scale != seat.scale) {
-            self.picture = Picture::new(size, seat.scale).ok();
+            self.picture = Picture::new(size);
         }
         self.window = Some((window, seat));
         self.drawn = None;
@@ -341,7 +389,7 @@ impl Strip {
         self.line.frame(self.clock.elapsed().as_secs_f64());
         self.clock = Instant::now();
         let (hover, press) = (self.hover.get(&mut self.line), self.press.get(&mut self.line));
-        let (Some((window, seat)), Some(picture)) = (&self.window, &self.picture) else {
+        let (Some((window, seat)), Some(picture)) = (&self.window, &mut self.picture) else {
             return;
         };
         if self.plan.unseen || is_full(&seat.screen) {
@@ -352,8 +400,15 @@ impl Strip {
         let state = readout::state(&self.feed.known, &self.plan.readout);
         if self.drawn != Some(state) || moves {
             let size = (picture.size.0 as f32 / seat.scale, picture.size.1 as f32 / seat.scale);
-            let (known, wanted, palette) = (&self.feed.known, &self.plan.readout, &self.palette);
-            let shown = picture.show(*window, |on| readout::draw(on, size, seat.edge.upright(), known, wanted, palette, hover, press));
+            let (known, wanted, palette, upright) = (&self.feed.known, &self.plan.readout, &self.palette, seat.edge.upright());
+            let painted = if moves || hover > 0.0 {
+                let words = |metric| readout::said(known, metric, wanted.fahrenheit);
+                picture.paint_live(seat.scale, |on| readout::draw(on, size, upright, &known.levels, wanted, palette, &words, hover, press))
+            } else {
+                let look = Look { size: picture.size, scale: seat.scale, upright, wanted: wanted.clone(), palette: *palette, levels: known.levels };
+                picture.paint_digits(look, known)
+            };
+            let shown = painted.and_then(|()| picture.show(*window));
             // Once more after the last frame of a movement, when it has arrived.
             self.drawn = (shown.is_ok() && !moves).then_some(state);
             if shown.is_err() {
@@ -373,17 +428,16 @@ impl Strip {
     }
 
     fn toggle(&mut self) {
-        let panel = self.panel();
-        if panel != 0 {
-            let _ = unsafe { PostMessageW(Some(HWND(panel as *mut _)), panel::CLOSE, WPARAM(0), LPARAM(0)) };
+        if self.say_to_panel(panel::TOGGLE) || self.asked.is_some_and(|asked| asked.elapsed() < PATIENCE) {
             return;
         }
         if self.feed.known.number == 0 {
             self.tick();
         }
-        if let Some(seat) = self.window.map(|(_, seat)| seat) {
-            panel::open(self.shared.clone(), seat, self.plan.readout.fahrenheit);
-        }
+        self.asked = Some(Instant::now());
+        // The user has just clicked on us, and not on the panel. So it needs our word to come to the front.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        (self.start)(&[LOAD, &(self.keeper.0 as isize).to_string()]);
     }
 }
 
@@ -400,7 +454,7 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
         WM_MOUSELEAVE => with(|strip| strip.point(false, false)),
         WM_LBUTTONDOWN => with(|strip| {
             // A click beside the panel closes it, also a click on this.
-            strip.was_open = strip.panel() != 0 || strip.closed.elapsed() < Duration::from_millis(250);
+            strip.was_open = strip.panel.is_some() || strip.closed.elapsed() < Duration::from_millis(250);
             strip.point(true, true);
         }),
         WM_LBUTTONUP => with(|strip| {
@@ -414,22 +468,17 @@ unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARA
     LRESULT(0)
 }
 
-/// The panel tells us that it is gone.
-pub(crate) const CLOSED: u32 = WM_APP + 4;
-
-pub(crate) fn tell_closed() {
-    if let Ok(keeper) = unsafe { FindWindowW(KEEPER, None) } {
-        let _ = unsafe { PostMessageW(Some(keeper), CLOSED, WPARAM(0), LPARAM(0)) };
-    }
-}
-
 unsafe extern "system" fn keep(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         WM_TIMER if w.0 == TICK => with(Strip::tick),
         WM_TIMER => with(Strip::paint),
         CHANGED => with(Strip::change),
         TOGGLE => with(Strip::toggle),
-        CLOSED => with(|strip| strip.closed = Instant::now()),
+        HELLO => with(|strip| {
+            (strip.panel, strip.asked) = (Some(HWND(l.0 as *mut _)), None);
+            strip.write();
+        }),
+        CLOSED => with(|strip| (strip.panel, strip.closed) = (None, Instant::now())),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_POWERBROADCAST | WM_DISPLAYCHANGE => {
             with(|strip| {
                 strip.look_at_windows();
@@ -444,7 +493,7 @@ unsafe extern "system" fn keep(window: HWND, message: u32, w: WPARAM, l: LPARAM)
     LRESULT(0)
 }
 
-fn run(shared: &Arc<Shared>, say: &mpsc::Sender<isize>) {
+fn run(shared: Arc<Shared>, start: Start, say: &mpsc::Sender<isize>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let module: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -455,7 +504,7 @@ fn run(shared: &Arc<Shared>, say: &mpsc::Sender<isize>) {
         let Ok(keeper) = CreateWindowExW(WS_EX_TOOLWINDOW, KEEPER, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(module), None) else {
             return;
         };
-        STRIP.set(Strip::new(shared.clone(), keeper));
+        STRIP.set(Strip::new(shared, start, keeper));
         let _ = say.send(keeper.0 as isize);
         with(|strip| {
             strip.settle();
@@ -465,11 +514,8 @@ fn run(shared: &Arc<Shared>, say: &mpsc::Sender<isize>) {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             DispatchMessageW(&message);
         }
-        let panel = shared.panel.load(Ordering::Acquire);
-        if panel != 0 {
-            let _ = PostMessageW(Some(HWND(panel as *mut _)), panel::CLOSE, WPARAM(0), LPARAM(0));
-        }
         if let Some(mut strip) = STRIP.take() {
+            strip.say_to_panel(panel::CLOSE);
             strip.leave();
             seat::give_back();
         }

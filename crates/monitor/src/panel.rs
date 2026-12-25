@@ -1,9 +1,10 @@
-//! The window of the panel. It has a thread and a graphics device of its own, which both end when it
-//! is closed.
+//! The window of the panel, in a program of its own. The numbers on the taskbar start it, and tell it
+//! once in a second what they have found out.
 
 use crate::feed::Known;
 use crate::page::{Act, Page, Tab, HIGH, WIDE};
-use crate::strip::{lock, tell_closed, Ask, Shared};
+use crate::letter::Letter;
+use crate::strip::{lock, Start, CLOSED, HELLO};
 use lite_access::{Access, Wish};
 use lite_bar::seat::Seat;
 use lite_bar::{is_windows_11, Edge};
@@ -12,7 +13,7 @@ use lite_sources::machine::{Facts, Survey};
 use lite_style::motion::{Presence, Timeline, RISE_PANEL};
 use lite_style::system::System;
 use lite_style::tokens::{radius, space, Colour, Palette};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -34,9 +35,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("LiteEnginePanel");
-/// Something was measured.
-pub(crate) const NEWS: u32 = WM_APP + 1;
-pub(crate) const CLOSE: u32 = WM_APP + 2;
+pub(crate) const CLOSE: u32 = WM_APP + 1;
+/// Closes it, or opens it again if it is just closing.
+pub(crate) const TOGGLE: u32 = WM_APP + 2;
 /// The facts are there, or have changed.
 const TOLD: u32 = WM_APP + 3;
 
@@ -47,6 +48,8 @@ const WISH: u32 = WM_APP + 4;
 const AIR: f32 = 28.0;
 /// Between the panel and the taskbar.
 const GAP: f32 = space::M;
+/// So many pixels are painted by the processor: the panel at a scaling of up to 175 %.
+const SMALL: u64 = 1_000_000;
 /// How often the facts are looked up.
 const SURVEY: Duration = Duration::from_secs(2);
 
@@ -69,6 +72,9 @@ struct Tools {
     /// The shadow and the ground, which stay the same.
     ground: Option<(Palette, ID2D1Bitmap1)>,
     size: (u32, u32),
+    /// How many pictures in a row were painted as a whole without a change. There are two, which take
+    /// turns.
+    whole: u8,
 }
 
 impl Tools {
@@ -79,7 +85,12 @@ impl Tools {
             unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), how, None, D3D11_SDK_VERSION, Some(&mut device), None, None) }?;
             device.ok_or(E_FAIL.into())
         };
-        let device: ID3D11Device = make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_: windows::core::Error| make(D3D_DRIVER_TYPE_WARP))?;
+        // The processor paints something as small as this without effort. It is there at once, while the
+        // driver of a graphics chip needs a quarter of a second and 50 MB. And a chip that sleeps goes on
+        // sleeping, so that the panel does not measure itself.
+        let is_small = u64::from(size.0) * u64::from(size.1) <= SMALL;
+        let kinds = if is_small { [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] } else { [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] };
+        let device: ID3D11Device = make(kinds[0]).or_else(|_: windows::core::Error| make(kinds[1]))?;
         let dxgi: IDXGIDevice1 = device.cast()?;
         unsafe {
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -93,7 +104,8 @@ impl Tools {
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                // The pictures before are kept, so that a part of one can be painted.
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
                 ..Default::default()
@@ -114,7 +126,7 @@ impl Tools {
             target.SetRoot(&visual)?;
             layers.Commit()?;
             let canvas = Canvas::new(&to.cast()?)?;
-            Ok(Self { layers, to, canvas, chain, onto, ready, visual, effect, _target: target, ground: None, size })
+            Ok(Self { layers, to, canvas, chain, onto, ready, visual, effect, _target: target, ground: None, size, whole: 0 })
         }
     }
 }
@@ -137,7 +149,7 @@ struct Panel {
     facts: Arc<Mutex<Option<Facts>>>,
     /// The temperatures of the drives are wanted.
     warmth: Arc<AtomicBool>,
-    shared: Arc<Shared>,
+    start: Start,
     access: Access,
     presence: Presence,
     clock: Instant,
@@ -151,11 +163,15 @@ struct Panel {
     down: bool,
     /// Something is to be painted that does not move.
     dirty: bool,
+    /// Numbers were on their way when it was painted, so the next picture is another one.
+    counted: bool,
     done: bool,
 }
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
+    /// The first letter, which comes before there is a panel.
+    static FIRST: Cell<Option<Box<Letter>>> = const { Cell::new(None) };
 }
 
 fn with(work: impl FnOnce(&mut Panel)) {
@@ -199,7 +215,7 @@ impl Panel {
                 self.warmth.store(tab == Tab::Heat, Ordering::Release);
             }
             Act::Settings => {
-                (self.shared.ask)(Ask::Settings);
+                (self.start)(&["--taskbar"]);
                 self.close();
             }
         }
@@ -267,9 +283,41 @@ impl Panel {
         Ok(())
     }
 
+    /// Only the graphs have moved, so only they are painted, and Windows is told so.
+    fn glide(&mut self, tools: &mut Tools) -> Result<()> {
+        unsafe {
+            let mut parts = [RECT::default(); 5];
+            let mut count = 0;
+            tools.to.SetTarget(&tools.onto);
+            tools.to.BeginDraw();
+            for (part, into) in self.page.moving_parts().zip(&mut parts) {
+                let [left, top, right, bottom] = part;
+                (*into, count) = (RECT { left, top, right, bottom }, count + 1);
+                let edges = part.map(|side| side as f32 / self.scale);
+                let spot = (edges[0], edges[1], edges[2] - edges[0], edges[3] - edges[1]);
+                let on = &tools.canvas;
+                on.within(spot, || {
+                    tools.to.Clear(Some(&D2D1_COLOR_F::default()));
+                    on.fill(spot, 0.0, self.page.palette().panel);
+                    on.moved(1.0, 1.0, (0.0, 0.0), self.corner, || self.page.move_part(on, part, &self.known));
+                });
+            }
+            tools.to.EndDraw(None, None)?;
+            tools.to.SetTarget(None);
+            let about = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: count, pDirtyRects: parts.as_mut_ptr(), ..Default::default() };
+            tools.chain.Present1(1, DXGI_PRESENT(0), &about).ok()
+        }
+    }
+
     fn paint(&mut self, tools: &mut Tools) -> Result<()> {
         self.pass();
         let begun = Instant::now();
+        if self.dirty || self.counted {
+            tools.whole = 0;
+        }
+        if tools.whole >= 2 && !self.page.watch.shown {
+            return self.glide(tools);
+        }
         self.dirty = false;
         self.ground(tools)?;
         let facts = lock(&self.facts);
@@ -304,6 +352,7 @@ impl Panel {
             tools.visual.SetOffsetY2(y)?;
             tools.layers.Commit()?;
         }
+        tools.whole = if self.page.line.running() == 0 { tools.whole.saturating_add(1) } else { 0 };
         self.done = self.presence.is_gone(&self.page.line);
         let now = self.page.line.now();
         self.page.watch.frame(now, begun.elapsed().as_secs_f32());
@@ -332,7 +381,12 @@ impl Panel {
             return Some(Duration::from_millis(100));
         }
         self.tools = Some(tools);
-        if self.page.line.running() > 0 { Some(Duration::ZERO) } else { self.page.glides(self.scale) }
+        if self.page.line.running() > 0 {
+            return Some(Duration::ZERO);
+        }
+        // The last picture of a number that counts is still to come.
+        self.counted = self.page.counts().is_some();
+        self.page.counts().or_else(|| self.page.glides(self.scale))
     }
 }
 
@@ -357,18 +411,41 @@ fn backdrop(window: HWND) -> bool {
 
 unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
-        NEWS => with(|panel| {
-            panel.pass();
-            panel.known = *lock(&panel.shared.known);
-            panel.page.news(&panel.known);
-            panel.dirty = true;
-        }),
+        WM_COPYDATA => {
+            let about = &*(l.0 as *const COPYDATASTRUCT);
+            let numbers = about.lpData.cast::<u32>();
+            if numbers.is_null() || !numbers.is_aligned() {
+                return LRESULT(0);
+            }
+            let Some(letter) = Letter::read(std::slice::from_raw_parts(numbers, about.cbData as usize / 4)) else {
+                return LRESULT(0);
+            };
+            let is_first = PANEL.with(|panel| panel.try_borrow().is_ok_and(|panel| panel.is_none()));
+            if is_first {
+                FIRST.set(Some(Box::new(letter)));
+            }
+            with(|panel| {
+                panel.pass();
+                panel.known = letter.known;
+                panel.page.news(&panel.known);
+                panel.dirty = true;
+            });
+            return LRESULT(1);
+        }
         TOLD => with(|panel| {
             panel.pass();
             panel.page.tell();
             panel.dirty = true;
         }),
         CLOSE | WM_CLOSE => with(Panel::close),
+        TOGGLE => with(|panel| {
+            if panel.presence.is_wanted() {
+                return panel.close();
+            }
+            panel.pass();
+            panel.presence.enter(0.0, &panel.page.line);
+            panel.dirty = true;
+        }),
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize && !is_quiet() => with(Panel::close),
         WM_MOUSEMOVE => with(|panel| {
             if panel.mouse.is_none() {
@@ -446,22 +523,6 @@ fn survey(window: isize, facts: Arc<Mutex<Option<Facts>>>, warmth: Arc<AtomicBoo
     std::thread::Builder::new().name("facts".into()).spawn(work).ok()
 }
 
-/// Opens the panel beside the numbers. Does nothing if there is one.
-pub(crate) fn open(shared: Arc<Shared>, seat: Seat, fahrenheit: bool) {
-    if shared.panel.compare_exchange(0, -1, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return;
-    }
-    let its = shared.clone();
-    let thread = std::thread::Builder::new().name("panel".into()).spawn(move || {
-        let _ = run(&its, &seat, fahrenheit);
-        its.panel.store(0, Ordering::Release);
-        tell_closed();
-    });
-    if thread.is_err() {
-        shared.panel.store(0, Ordering::Release);
-    }
-}
-
 /// Where the window goes, and where the panel begins in it.
 fn place(seat: &Seat, system: bool) -> (RECT, Point) {
     let unit = |length: f32| (length * seat.scale).round() as i32;
@@ -479,22 +540,47 @@ fn place(seat: &Seat, system: bool) -> (RECT, Point) {
     (area, (left, top))
 }
 
-fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
+/// What the numbers say when they hear of a new window. They need no time for it, unless they are gone.
+fn first_letter(window: HWND, keeper: HWND) -> Option<Box<Letter>> {
+    let begun = Instant::now();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        PostMessageW(Some(keeper), HELLO, WPARAM(0), LPARAM(window.0 as isize)).ok()?;
+        loop {
+            // Letters come while this looks for messages.
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+            let letter = FIRST.take();
+            if letter.is_some() || begun.elapsed() > Duration::from_secs(2) {
+                return letter;
+            }
+            MsgWaitForMultipleObjectsEx(None, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+}
+
+/// Shows the panel until it is closed. `keeper` is the window of the numbers, and `start` starts this
+/// program with other words.
+pub fn show(keeper: isize, start: Start) -> Result<()> {
+    let keeper = HWND(keeper as *mut _);
+    unsafe {
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(answer), hInstance: module, lpszClassName: CLASS, hCursor: cursor, ..Default::default() });
         let how = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
         let window = CreateWindowExW(how, CLASS, w!("Computer load"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module), None)?;
         let system = backdrop(window);
-        let (area, corner) = place(seat, system);
+        let Some(letter) = first_letter(window, keeper) else {
+            return Err(E_ABORT.into());
+        };
+        let Letter { known, seat, fahrenheit } = *letter;
+        let (area, corner) = place(&seat, system);
         let windows = System::now();
         dark(window, !windows.light);
         let mut line = Timeline::default();
         line.moves = windows.moves;
         let mut page = Page::new(look(&windows, system), line.clone(), fahrenheit);
-        let known = *lock(&shared.known);
         if known.number > 0 {
             page.news(&known);
         }
@@ -508,7 +594,7 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
             known,
             facts: facts.clone(),
             warmth: warmth.clone(),
-            shared: shared.clone(),
+            start,
             access: Access::new(window, WISH, "Computer load"),
             presence,
             clock: Instant::now(),
@@ -519,6 +605,7 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
             mouse: None,
             down: false,
             dirty: true,
+            counted: false,
             done: false,
         }));
         let (after, flags) = if is_quiet() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOPMOST, SET_WINDOW_POS_FLAGS(0)) };
@@ -529,7 +616,6 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
             // What was loaded until now must not eat up the movement.
             panel.clock = Instant::now();
         });
-        shared.panel.store(window.0 as isize, Ordering::Release);
         let _ = ShowWindow(window, if is_quiet() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         if !is_quiet() {
             let _ = SetForegroundWindow(window);
@@ -547,6 +633,10 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
             with(|panel| (done, dirty, ready) = (panel.done, panel.dirty, panel.tools.as_ref().map(|tools| *tools.ready)));
             if done {
                 break;
+            }
+            if !IsWindow(Some(keeper)).as_bool() {
+                // There is nobody left who could tell anything.
+                with(Panel::close);
             }
             let due = dirty || wait.is_some_and(|wait| painted.elapsed() >= wait);
             if due {
@@ -571,6 +661,7 @@ fn run(shared: &Arc<Shared>, seat: &Seat, fahrenheit: bool) -> Result<()> {
         }
         drop(PANEL.take());
         let _ = DestroyWindow(window);
+        let _ = PostMessageW(Some(keeper), CLOSED, WPARAM(0), LPARAM(0));
         if let Some(asker) = asker {
             asker.thread().unpark();
             let _ = asker.join();

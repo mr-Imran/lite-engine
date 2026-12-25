@@ -183,6 +183,8 @@ struct Chip {
     load: f32,
     /// Asking is the most expensive thing here, so it is done every second time.
     skip: bool,
+    /// Windows also counts what the processor draws, as if it was a chip.
+    imitations: Vec<String>,
     space: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
 }
 
@@ -192,7 +194,7 @@ impl Chip {
         unsafe {
             let mut query = PDH_HQUERY::default();
             check(PdhOpenQueryW(None, 0, &mut query))?;
-            let mut chip = Self { query, counter: PDH_HCOUNTER::default(), load: 0.0, skip: false, space: Vec::new() };
+            let mut chip = Self { query, counter: PDH_HCOUNTER::default(), load: 0.0, skip: false, imitations: crate::machine::imitations(), space: Vec::new() };
             check(PdhAddEnglishCounterW(query, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut chip.counter))?;
             check(PdhCollectQueryData(query))?;
             Ok(chip)
@@ -222,7 +224,9 @@ impl Chip {
                     // Such as pid_4_luid_0x0_0xC1A2_phys_0_eng_3_engtype_3D: all programs together.
                     let name = item.szName.to_string().unwrap_or_default();
                     let part = name.find("luid").map_or(name.as_str(), |start| &name[start..]);
-                    *parts.entry(part.to_owned()).or_default() += value;
+                    if !self.imitations.iter().any(|imitation| part.starts_with(imitation.as_str())) {
+                        *parts.entry(part.to_owned()).or_default() += value;
+                    }
                 }
             }
             self.load = parts.into_values().fold(0.0, f64::max) as f32;

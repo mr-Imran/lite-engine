@@ -131,6 +131,14 @@ impl Canvas {
         Matrix3x2 { M11: scale, M22: scale, M31: x, M32: y, ..Default::default() }
     }
 
+    /// Where `spot` is without what [`Canvas::moved`] has done, on whole pixels around it.
+    pub fn pixels(&self, spot: Spot) -> [i32; 4] {
+        let (large, (x, y)) = self.way.get();
+        let scale = self.scale();
+        let at = |from: f32, by: f32| (from + by * large) * scale;
+        [at(x, spot.0).floor(), at(y, spot.1).floor(), at(x, spot.0 + spot.2).ceil(), at(y, spot.1 + spot.3).ceil()].map(|side| side as i32)
+    }
+
     /// Nothing is painted outside of `spot`.
     pub fn within<T>(&self, spot: Spot, draw: impl FnOnce() -> T) -> T {
         unsafe { self.to.PushAxisAlignedClip(&edges(spot), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
